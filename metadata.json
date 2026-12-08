@@ -1,0 +1,6 @@
+{
+  "name": "衣境 Atelier",
+  "description": "个人数字扫描衣橱、定制3D虚拟分身与实时互动试衣间",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

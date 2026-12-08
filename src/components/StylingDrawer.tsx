@@ -1,0 +1,732 @@
+import { useRef, useState } from 'react';
+import {
+  Camera,
+  Check,
+  Loader2,
+  Plus,
+  RotateCcw,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import type {
+  Garment,
+  GarmentCategory,
+  HairStyleId,
+  LightingMoodId,
+  OutfitSelection,
+  StylistCritique,
+  VirtualSelfProfile,
+} from '../types/wardrobe';
+import {
+  analyzeOutfitHarmony,
+  BODY_PRESETS,
+  CATEGORY_LABELS,
+  CURATED_LOOK_PRESETS,
+  FABRIC_LABELS,
+  filterWardrobe,
+  isGarmentWorn,
+  LIGHTING_META,
+  SKIN_TONE_PRESETS,
+} from '../utils/wardrobeLogic';
+import { normalizeGarment, STATUS_META } from '../utils/dailyEngine';
+import { detectPortraitSkinTone, fileToDataUrl } from '../utils/fabricScanner';
+import { GarmentVisual } from './GarmentVisual';
+
+type DrawerTab = 'rack' | 'self' | 'outfit';
+
+interface StylingDrawerProps {
+  wardrobe: Garment[];
+  outfit: OutfitSelection;
+  wornList: Garment[];
+  profile: VirtualSelfProfile;
+  lightingMood: LightingMoodId;
+  onToggleGarment: (garment: Garment) => void;
+  onApplyOutfit: (nextOutfit: OutfitSelection) => void;
+  onClearOutfit: () => void;
+  onUpdateProfile: (patch: Partial<VirtualSelfProfile>) => void;
+  onOpenScanner: () => void;
+  onOpenL2Compare: () => void;
+  onCaptureLook: () => void;
+  onAdoptForToday: () => void;
+}
+
+const HAIR_OPTIONS: Array<{ id: HairStyleId; label: string }> = [
+  { id: 'sleek-bob', label: '齐肩波波' },
+  { id: 'long-straight', label: '及腰长直' },
+  { id: 'updo-bun', label: '盘发丸子' },
+  { id: 'short-crop', label: '利落短发' },
+];
+
+export function StylingDrawer({
+  wardrobe,
+  outfit,
+  wornList,
+  profile,
+  lightingMood,
+  onToggleGarment,
+  onApplyOutfit,
+  onClearOutfit,
+  onUpdateProfile,
+  onOpenScanner,
+  onOpenL2Compare,
+  onCaptureLook,
+  onAdoptForToday,
+}: StylingDrawerProps) {
+  const [activeTab, setActiveTab] = useState<DrawerTab>('rack');
+  const [categoryFilter, setCategoryFilter] = useState<GarmentCategory | 'all'>('all');
+  const [showHuashang, setShowHuashang] = useState(true);
+  const [stylistLoading, setStylistLoading] = useState(false);
+  const [stylistError, setStylistError] = useState<string | null>(null);
+  const [stylistResult, setStylistResult] = useState<StylistCritique | null>(null);
+  const portraitInputRef = useRef<HTMLInputElement | null>(null);
+
+  const visibleGarments = filterWardrobe(wardrobe, categoryFilter, '').filter((g) => {
+    const ng = normalizeGarment(g);
+    return ng.sourceModule === 'yixu' || showHuashang;
+  });
+  const harmony = analyzeOutfitHarmony(wornList);
+
+  const handlePortraitUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await fileToDataUrl(file);
+      const detectedSkin = await detectPortraitSkinTone(dataUrl);
+      onUpdateProfile({
+        portraitDataUrl: dataUrl,
+        skinToneHex: detectedSkin,
+      });
+    } catch {
+      // Silently ignore unreadable file
+    }
+    e.target.value = '';
+  };
+
+  const handleAskStylist = async () => {
+    if (wornList.length === 0) return;
+    setStylistLoading(true);
+    setStylistError(null);
+    try {
+      const outfitSummary = wornList
+        .map(
+          (g) =>
+            `${CATEGORY_LABELS[g.category]}：${g.name}（${FABRIC_LABELS[g.fabric]}，主色 ${g.primaryColor}）`,
+        )
+        .join('；');
+
+      const resp = await fetch('/api/wardrobe/stylist', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          outfitSummary,
+          bodyProfile: {
+            heightCm: profile.heightCm,
+            shoulderCm: profile.shoulderCm,
+            waistCm: profile.waistCm,
+            hipCm: profile.hipCm,
+          },
+          lightingLabel: LIGHTING_META[lightingMood].label,
+        }),
+      });
+      const payload = await resp.json();
+      if (!resp.ok || !payload.stylist) {
+        setStylistError(payload.error || '暂时无法获取造型师建议。');
+      } else {
+        setStylistResult(payload.stylist as StylistCritique);
+      }
+    } catch {
+      setStylistError('网络请求失败，请稍后重试。');
+    } finally {
+      setStylistLoading(false);
+    }
+  };
+
+  return (
+    <aside className="flex flex-col h-full bg-[#FAF9F6] border-l border-[#E4E1D9]">
+      {/* Segmented Salon Tabs */}
+      <div className="px-5 pt-4 pb-3 border-b border-[#E7E4DC]">
+        <div
+          className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#ECEAE3]"
+          role="tablist"
+          aria-label="试衣工作台面板"
+        >
+          {(
+            [
+              ['rack', '衣橱选穿'],
+              ['self', '虚拟分身'],
+              ['outfit', `当前穿搭 (${wornList.length})`],
+            ] as Array<[DrawerTab, string]>
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === id}
+              onClick={() => setActiveTab(id)}
+              className={`px-2 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === id
+                  ? 'bg-white text-[#161618] shadow-xs'
+                  : 'text-[#5D5B55] hover:text-[#161618]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* TAB 1: CLOSET RACK + HUASHANG MIX */}
+      {activeTab === 'rack' && (
+        <div className="flex-1 flex flex-col min-h-0">
+          {/* Category Filter Strip */}
+          <div className="px-5 py-3 border-b border-[#ECEAE2] space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1 overflow-x-auto atelier-scroll pb-0.5">
+                {(
+                  ['all', 'outerwear', 'top', 'bottom', 'dress', 'shoes'] as Array<
+                    GarmentCategory | 'all'
+                  >
+                ).map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setCategoryFilter(cat)}
+                    className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      categoryFilter === cat
+                        ? 'bg-[#18181B] text-[#F4F4F2]'
+                        : 'text-[#62605A] hover:text-[#161618] hover:bg-black/5'
+                    }`}
+                  >
+                    {cat === 'all' ? '全部' : CATEGORY_LABELS[cat].slice(0, 2)}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={onOpenScanner}
+                aria-label="录入新衣"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#161618] border border-[#D4D1C8] rounded-md hover:border-[#18181B] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>录新衣</span>
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between text-[11px] text-[#6E6C66]">
+              <span>共享华裳 · 霓裳云枢 2.0 试衣工作台</span>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer text-[#161618] font-medium">
+                <input
+                  type="checkbox"
+                  checked={showHuashang}
+                  onChange={(e) => setShowHuashang(e.target.checked)}
+                  className="accent-[#18181B]"
+                />
+                <span>显示华裳混搭</span>
+              </label>
+            </div>
+          </div>
+
+          {/* 2-Column Wardrobe Cards + Quick Editorial Look Presets */}
+          <div className="flex-1 overflow-y-auto atelier-scroll p-5 space-y-5">
+            {categoryFilter === 'all' && (
+              <div>
+                {(() => {
+                  const visiblePresets = CURATED_LOOK_PRESETS.filter(
+                    (preset) => showHuashang || !preset.isHuashang,
+                  );
+                  return (
+                    <>
+                      <p className="text-[11px] font-medium text-[#737069] mb-2">
+                        一键试穿实拍成套灵感（{visiblePresets.length} 套）
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        {visiblePresets.map((preset) => {
+                          const isActive =
+                            outfit.outerwearId === preset.outfit.outerwearId &&
+                            outfit.topId === preset.outfit.topId &&
+                            outfit.bottomId === preset.outfit.bottomId &&
+                            outfit.dressId === preset.outfit.dressId;
+                          const isHuashangFeatured = Boolean(preset.isHuashang);
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => onApplyOutfit(preset.outfit)}
+                        className={`p-2 text-left rounded-lg border transition-colors cursor-pointer flex items-center gap-2 ${
+                          isActive
+                            ? 'bg-[#18181B] text-[#F4F4F2] border-[#18181B]'
+                            : isHuashangFeatured
+                              ? 'bg-[#F5F2EB] text-[#161618] border-[#D7CEBC] hover:border-[#18181B]'
+                              : 'bg-white text-[#161618] border-[#E5E2DA] hover:border-[#18181B]'
+                        }`}
+                      >
+                        <img
+                          src={preset.previewImageUrl}
+                          alt=""
+                          referrerPolicy="no-referrer"
+                          className="w-9 h-12 rounded object-cover object-top border border-black/10 shrink-0"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1">
+                            <p className="text-xs font-semibold truncate">{preset.title}</p>
+                          </div>
+                          <p
+                            className={`text-[10px] truncate mt-0.5 ${
+                              isActive ? 'text-[#C8C6C0]' : 'text-[#75726B]'
+                            }`}
+                          >
+                            {preset.subtitle}
+                          </p>
+                          {isHuashangFeatured && (
+                            <span
+                              className={`inline-block mt-1 px-1.5 py-0.5 text-[9px] font-medium rounded ${
+                                isActive
+                                  ? 'bg-white/15 text-[#F4F2EE]'
+                                  : 'bg-[#2E4052] text-[#F4F2EE]'
+                              }`}
+                            >
+                              华裳实拍
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-4">
+              {visibleGarments.map((raw) => {
+                const garment = normalizeGarment(raw);
+                const worn = isGarmentWorn(outfit, garment.id);
+                const unavailable = garment.status !== 'available';
+                return (
+                  <button
+                    key={garment.id}
+                    type="button"
+                    onClick={() => onToggleGarment(garment)}
+                    aria-pressed={worn}
+                    className={`group text-left rounded-lg overflow-hidden border transition-all cursor-pointer bg-white ${
+                      worn
+                        ? 'border-[#18181B] ring-1 ring-[#18181B]'
+                        : 'border-[#E6E3DB] hover:border-[#ABA79D]'
+                    }`}
+                  >
+                    <div className="relative aspect-[3/4] w-full">
+                      <GarmentVisual
+                        garment={garment}
+                        className={`w-full h-full ${unavailable ? 'opacity-65' : ''}`}
+                      />
+                      {worn && (
+                        <span className="absolute top-2 left-2 px-2 py-0.5 text-[11px] font-medium bg-[#18181B] text-[#F4F4F2] rounded">
+                          已上身
+                        </span>
+                      )}
+                      {!worn && unavailable && (
+                        <span className="absolute top-2 left-2 px-1.5 py-0.5 text-[10px] font-medium bg-[#4A4640] text-[#FAF9F6] rounded">
+                          {STATUS_META[garment.status].shortLabel}
+                        </span>
+                      )}
+                      {garment.sourceModule === 'huashang' && (
+                        <span className="absolute top-2 right-2 px-1.5 py-0.5 text-[10px] font-medium bg-[#2E4052] text-[#F4F2EE] rounded">
+                          华裳
+                        </span>
+                      )}
+                      {garment.swatchDataUrl && (
+                        <img
+                          src={garment.swatchDataUrl}
+                          alt=""
+                          referrerPolicy="no-referrer"
+                          className="absolute bottom-2 right-2 w-6 h-6 rounded-full object-cover border border-white shadow-xs"
+                        />
+                      )}
+                    </div>
+                    <div className="p-2.5">
+                      <p className="text-xs font-semibold text-[#161618] truncate">
+                        {garment.name}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-[#72706A] truncate">
+                        {FABRIC_LABELS[garment.fabric]} · {garment.storageLocation}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: VIRTUAL SELF CALIBRATION */}
+      {activeTab === 'self' && (
+        <div className="flex-1 overflow-y-auto atelier-scroll p-5 space-y-6">
+          <div>
+            <div className="flex items-center justify-between mb-2.5">
+              <h3 className="text-xs font-semibold text-[#161618]">
+                本人形象参考与肤色校准
+              </h3>
+              {profile.portraitDataUrl && (
+                <button
+                  type="button"
+                  onClick={() => onUpdateProfile({ portraitDataUrl: null })}
+                  className="text-[11px] text-[#6E6C66] hover:text-[#161618] cursor-pointer"
+                >
+                  移除照片
+                </button>
+              )}
+            </div>
+            <input
+              ref={portraitInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handlePortraitUpload}
+              className="sr-only"
+              id="drawer-portrait-upload"
+            />
+            <div className="flex items-center gap-3.5 p-3 rounded-lg border border-[#E5E2DA] bg-white">
+              {profile.portraitDataUrl ? (
+                <img
+                  src={profile.portraitDataUrl}
+                  alt={profile.displayName}
+                  referrerPolicy="no-referrer"
+                  className="w-14 h-14 rounded-lg object-cover border border-[#DDDAD2] shrink-0"
+                />
+              ) : (
+                <div
+                  className="w-14 h-14 rounded-lg border border-[#E2DFD7] flex items-center justify-center shrink-0"
+                  style={{ backgroundColor: profile.skinToneHex }}
+                >
+                  <span className="font-display text-lg font-semibold text-[#161618]/60">
+                    我
+                  </span>
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-medium text-[#161618]">
+                  {profile.portraitDataUrl ? '已同步本人肤色与形象档案' : '上传一张正面自拍或全身照'}
+                </p>
+                <p className="text-[11px] text-[#72706A] mt-0.5">
+                  仅保存于本地浏览器，与华裳共享虚拟人台比例
+                </p>
+                <button
+                  type="button"
+                  onClick={() => portraitInputRef.current?.click()}
+                  className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium text-[#18181B] underline underline-offset-4 hover:text-[#7A633C] cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{profile.portraitDataUrl ? '更换本人照片' : '上传本人照片'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <h3 className="text-xs font-semibold text-[#161618] mb-2.5">快速身材模板</h3>
+            <div className="grid grid-cols-2 gap-2">
+              {BODY_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => onUpdateProfile(preset.values)}
+                  className="p-2.5 text-left rounded-lg border border-[#E5E2DA] bg-white hover:border-[#18181B] transition-colors cursor-pointer"
+                >
+                  <p className="text-xs font-semibold text-[#161618]">{preset.label}</p>
+                  <p className="text-[11px] font-mono-num text-[#72706A] mt-0.5">
+                    {preset.values.heightCm}cm · 腰{preset.values.waistCm}
+                  </p>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-4">
+            <h3 className="text-xs font-semibold text-[#161618]">实时体型比例调节</h3>
+            {(
+              [
+                ['heightCm', '身高', 152, 192, 'cm'],
+                ['shoulderCm', '肩宽', 35, 52, 'cm'],
+                ['waistCm', '腰围', 56, 94, 'cm'],
+                ['hipCm', '臀围', 82, 116, 'cm'],
+              ] as const
+            ).map(([key, label, min, max, unit]) => (
+              <div key={key}>
+                <div className="flex items-center justify-between text-xs mb-1.5">
+                  <label htmlFor={`slider-${key}`} className="text-[#4F4D48] font-medium">
+                    {label}
+                  </label>
+                  <span className="font-mono-num font-medium text-[#161618]">
+                    {profile[key]} {unit}
+                  </span>
+                </div>
+                <input
+                  id={`slider-${key}`}
+                  type="range"
+                  min={min}
+                  max={max}
+                  value={profile[key]}
+                  onChange={(e) =>
+                    onUpdateProfile({ [key]: Number(e.target.value) })
+                  }
+                  className="atelier-range"
+                />
+              </div>
+            ))}
+          </div>
+
+          <div className="space-y-4 pt-2 border-t border-[#E7E4DC]">
+            <div>
+              <p className="text-xs font-semibold text-[#161618] mb-2">肤色调校</p>
+              <div className="flex items-center gap-2.5">
+                {SKIN_TONE_PRESETS.map((tone) => {
+                  const active = profile.skinToneHex.toUpperCase() === tone.hex.toUpperCase();
+                  return (
+                    <button
+                      key={tone.hex}
+                      type="button"
+                      title={tone.name}
+                      aria-label={`选择肤色：${tone.name}`}
+                      aria-pressed={active}
+                      onClick={() => onUpdateProfile({ skinToneHex: tone.hex })}
+                      className={`w-7 h-7 rounded-full border transition-transform cursor-pointer ${
+                        active
+                          ? 'ring-2 ring-[#18181B] ring-offset-2 scale-105'
+                          : 'border-black/15 hover:scale-105'
+                      }`}
+                      style={{ backgroundColor: tone.hex }}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <p className="text-xs font-semibold text-[#161618] mb-2">发型轮廓</p>
+              <div className="grid grid-cols-2 gap-2">
+                {HAIR_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onUpdateProfile({ hairStyle: opt.id })}
+                    className={`px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+                      profile.hairStyle === opt.id
+                        ? 'bg-[#18181B] text-[#F4F4F2] border-[#18181B]'
+                        : 'bg-white text-[#4A4945] border-[#E5E2DA] hover:border-[#18181B]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: CURRENT OUTFIT BREAKDOWN & STYLIST */}
+      {activeTab === 'outfit' && (
+        <div className="flex-1 overflow-y-auto atelier-scroll p-5 space-y-5">
+          {/* Palette Harmony Card */}
+          <div className="p-4 rounded-lg bg-white border border-[#E5E2DA]">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-semibold text-[#161618]">{harmony.label}</p>
+              <span className="text-[11px] font-mono-num text-[#72706A]">
+                {wornList.length} 件叠穿
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-[#64625C] leading-relaxed">{harmony.summary}</p>
+            {harmony.palette.length > 0 && (
+              <div className="mt-3 flex items-center gap-1.5 h-3 rounded overflow-hidden">
+                {harmony.palette.map((hex) => (
+                  <div
+                    key={hex}
+                    className="flex-1 h-full"
+                    style={{ backgroundColor: hex }}
+                    title={hex}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Worn Layers List */}
+          <div>
+            <div className="flex items-center justify-between mb-2.5">
+              <h3 className="text-xs font-semibold text-[#161618]">当前上身清单</h3>
+              {wornList.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onClearOutfit}
+                  className="inline-flex items-center gap-1 text-[11px] text-[#6E6C66] hover:text-[#161618] cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>清空换装</span>
+                </button>
+              )}
+            </div>
+
+            {wornList.length === 0 ? (
+              <div className="p-5 rounded-lg border border-dashed border-[#D6D3CB] text-center">
+                <p className="text-xs text-[#686660]">
+                  切回「衣橱选穿」点选任意单品，或从「今日」带入推荐方案。
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-[#ECEAE2] border border-[#E5E2DA] rounded-lg bg-white overflow-hidden">
+                {wornList.map((raw) => {
+                  const item = normalizeGarment(raw);
+                  return (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-3 px-3 py-2.5"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span
+                          className="w-4 h-4 rounded-full border border-black/15 shrink-0"
+                          style={{ backgroundColor: item.primaryColor }}
+                        />
+                        <div className="min-w-0">
+                          <p className="text-xs font-medium text-[#161618] truncate">
+                            {item.name}
+                          </p>
+                          <p className="text-[11px] text-[#76746E]">
+                            {CATEGORY_LABELS[item.category]} · {item.storageLocation}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onToggleGarment(item)}
+                        aria-label={`脱下 ${item.name}`}
+                        className="p-1.5 text-[#7A7770] hover:text-[#161618] rounded cursor-pointer shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Tiered L1 / L2 Rendering Architecture Card */}
+          <div className="p-3.5 rounded-lg bg-[#F2EFE8] border border-[#E3DDD0] space-y-2.5">
+            <div className="space-y-1">
+              <p className="text-xs font-semibold text-[#161618]">
+                L1 端侧实时试衣 → L2 按需影棚成片
+              </p>
+              <p className="text-[11px] text-[#5E5C56] leading-relaxed">
+                当前默认走 L1 端侧 5 视角转台与实时织物贴合（0 延迟）；敲定造型后可按需进入 L2 影棚成片分屏对照与 Gemini 实景剪裁精评。
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={wornList.length === 0}
+              onClick={onOpenL2Compare}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md bg-[#18181B] text-[#F4F4F2] hover:bg-[#2E2E33] transition-colors cursor-pointer disabled:opacity-40"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#D9BC84]" />
+              <span>生成 L2 影棚高定成片对比</span>
+            </button>
+          </div>
+
+          {/* AI Stylist Critique */}
+          <div className="pt-2 border-t border-[#E7E4DC] space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold text-[#161618]">AI 私人造型师点评</h3>
+              <button
+                type="button"
+                disabled={wornList.length === 0 || stylistLoading}
+                onClick={handleAskStylist}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[#18181B] text-[#18181B] hover:bg-[#18181B] hover:text-[#F4F4F2] transition-colors cursor-pointer disabled:opacity-40"
+              >
+                {stylistLoading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                <span>点评这套穿搭</span>
+              </button>
+            </div>
+
+            {stylistError && (
+              <p className="text-xs text-[#8C2B23] bg-[#FBECEB] px-3 py-2 rounded-lg">
+                {stylistError}
+              </p>
+            )}
+
+            {stylistResult && (
+              <div className="p-4 rounded-lg bg-white border border-[#E5E2DA] space-y-2">
+                <p className="font-display text-lg font-semibold text-[#161618]">
+                  {stylistResult.headline}
+                </p>
+                <p className="text-xs text-[#4C4A46] leading-relaxed">
+                  {stylistResult.critique}
+                </p>
+                <p className="text-xs text-[#7A633C] font-medium pt-1">
+                  微调建议：{stylistResult.suggestion}
+                </p>
+                <p className="text-[11px] text-[#7A7770]">
+                  适配场合 · {stylistResult.occasion}
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Persistent Decision Footer: Adopt as Today's Wear + Save to Outfits */}
+      <div className="px-5 py-3.5 border-t border-[#E4E1D9] bg-white space-y-2.5 shrink-0">
+        {wornList.length > 0 && (
+          <div className="flex items-center justify-between gap-2 text-[11px] text-[#6E6C66]">
+            <span className="truncate">
+              已穿戴 {wornList.length} 件：{wornList.map((g) => g.name).join(' / ')}
+            </span>
+            <button
+              type="button"
+              onClick={onClearOutfit}
+              aria-label="清空当前所有衣物"
+              className="p-1 text-[#72706A] hover:text-[#161618] rounded cursor-pointer shrink-0"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={wornList.length === 0}
+            onClick={onOpenL2Compare}
+            className="inline-flex items-center justify-center gap-1 px-2.5 py-2.5 text-xs font-medium rounded-lg border border-[#8A6D3B] text-[#7A5E30] bg-[#FAF6EE] hover:bg-[#F3ECE0] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>L2 成片</span>
+          </button>
+          <button
+            type="button"
+            disabled={wornList.length === 0}
+            onClick={onCaptureLook}
+            className="inline-flex items-center justify-center gap-1 px-2.5 py-2.5 text-xs font-medium rounded-lg border border-[#18181B] text-[#18181B] hover:bg-black/5 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40"
+          >
+            <Camera className="w-3.5 h-3.5" />
+            <span>存搭配</span>
+          </button>
+          <button
+            type="button"
+            disabled={wornList.length === 0}
+            onClick={onAdoptForToday}
+            className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-medium rounded-lg bg-[#18181B] text-[#F4F4F2] hover:bg-[#2E2E33] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40"
+          >
+            <Check className="w-3.5 h-3.5" />
+            <span>记为今日穿着</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+  );
+}
