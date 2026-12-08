@@ -41,6 +41,7 @@ import {
   SpatialMirrorStage,
   type SpatialMirrorHandle,
 } from './components/SpatialMirrorStage';
+import { Atelier3DStage } from './components/Atelier3DStage';
 import { StylingDrawer } from './components/StylingDrawer';
 import { TodayView } from './components/TodayView';
 import { ClosetArchiveView } from './components/ClosetArchiveView';
@@ -199,6 +200,7 @@ export default function App() {
   const wearLogs = accountMode === 'demo' ? demoWearLogs : freshWearLogs;
   const setWearLogs = accountMode === 'demo' ? setDemoWearLogs : setFreshWearLogs;
 
+  const [stageEngine, setStageEngine] = useState<'2.5d' | '3d'>('2.5d');
   const stageRef = useRef<SpatialMirrorHandle | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
 
@@ -721,22 +723,67 @@ export default function App() {
 
       {section === 'fitting' && (
         <main className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden pb-16 md:pb-0">
-          {/* Unobstructed 2.5D Spatial Smart Mirror Stage */}
+          {/* Unobstructed Fitting Room Stage (3D Atelier Mannequin / 2.5D Studio Mirror) */}
           <section
             aria-label="衣序智能试衣间舞台"
             className="lg:col-span-8 h-[60vh] lg:h-full min-h-0 relative bg-[#E5E3DD] overflow-hidden"
           >
-            <SpatialMirrorStage
-              ref={stageRef}
-              profile={profile}
-              wardrobe={wardrobe}
-              outfit={outfit}
-              wornList={worn.list}
-              focusCategory={focusCategory}
-              lightingMood={lightingMood}
-              onLightingChange={setLightingMood}
-              onCaptureLook={handleCaptureLook}
-            />
+            {/* Clean Top-Center Engine Switcher (no backdrop-blur over WebGL) */}
+            <div
+              role="group"
+              aria-label="试衣渲染引擎切换"
+              className="absolute top-3.5 left-1/2 -translate-x-1/2 z-30 inline-flex items-center p-0.5 rounded-lg border border-[#1C1B19]/14 bg-[#FAF8F4]/95 shadow-xs"
+            >
+              <button
+                type="button"
+                aria-pressed={stageEngine === '2.5d'}
+                onClick={() => setStageEngine('2.5d')}
+                className={`px-3 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                  stageEngine === '2.5d'
+                    ? 'bg-[#1C1B19] text-[#F9F7F3]'
+                    : 'text-[#524F49] hover:text-[#1C1B19]'
+                }`}
+              >
+                2.5D 实拍
+              </button>
+              <button
+                type="button"
+                aria-pressed={stageEngine === '3d'}
+                onClick={() => setStageEngine('3d')}
+                className={`px-3 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                  stageEngine === '3d'
+                    ? 'bg-[#1C1B19] text-[#F9F7F3]'
+                    : 'text-[#524F49] hover:text-[#1C1B19]'
+                }`}
+              >
+                3D 真人台
+              </button>
+            </div>
+
+            {stageEngine === '3d' ? (
+              <Atelier3DStage
+                ref={stageRef}
+                profile={profile}
+                wardrobe={wardrobe}
+                outfit={outfit}
+                wornList={worn.list}
+                lightingMood={lightingMood}
+                onLightingChange={setLightingMood}
+                onCaptureLook={handleCaptureLook}
+              />
+            ) : (
+              <SpatialMirrorStage
+                ref={stageRef}
+                profile={profile}
+                wardrobe={wardrobe}
+                outfit={outfit}
+                wornList={worn.list}
+                focusCategory={focusCategory}
+                lightingMood={lightingMood}
+                onLightingChange={setLightingMood}
+                onCaptureLook={handleCaptureLook}
+              />
+            )}
           </section>
 
           {/* Docked Right Styling Drawer */}

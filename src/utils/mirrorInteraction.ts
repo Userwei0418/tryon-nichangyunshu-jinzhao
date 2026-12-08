@@ -122,10 +122,12 @@ export function resolveTurntableSample(
 export function computeTurntableWeights(
   yaw: number,
   hasMultiAngle: boolean,
+  frameCount = 5,
 ): TurntableBlend {
   const y = clampNumber(yaw, -1, 1);
-  // Map -1 -> -45 deg (left 3/4), 0 -> 0 deg (front), +1 -> +60 deg (right-rear 3/4)
-  const angleDeg = Math.round(y < 0 ? y * 45 : y * 60);
+  // Map -1 -> -45 deg (left 3/4), 0 -> 0 deg (front), +1 -> +60 deg (5-angle rear) or +45 deg (3-angle right)
+  const rightMaxDeg = hasMultiAngle && frameCount >= 5 ? 60 : 45;
+  const angleDeg = Math.round(y < 0 ? y * 45 : y * rightMaxDeg);
 
   if (!hasMultiAngle) {
     let angleLabel = '正面 0°';
@@ -168,7 +170,7 @@ export function computeTurntableWeights(
       frontWeight: 0,
       rightWeight: 1,
       angleDeg,
-      angleLabel: `后侧版型 +${angleDeg}°`,
+      angleLabel: frameCount >= 5 ? `后侧版型 +${angleDeg}°` : `右侧廓形 +${angleDeg}°`,
     };
   }
 

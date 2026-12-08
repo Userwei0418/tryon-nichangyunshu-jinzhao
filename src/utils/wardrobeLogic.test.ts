@@ -315,5 +315,58 @@ test('single-garment clicks in Fitting Room ALWAYS switch to the matching studio
   );
   assert.equal(blouseSkirt.asset.id, 'blouse-skirt');
   assert.equal(blouseSkirt.tintZone, 'none');
+
+  // Dedicated camel coat + sage pleated silk skirt look
+  const camelSkirt = resolveMirrorLook(
+    {
+      outerwearId: 'camel-wool-coat',
+      topId: 'ivory-merino-knit',
+      bottomId: 'sage-pleated-skirt',
+      dressId: null,
+      shoesId: 'espresso-ankle-boots',
+    },
+    INITIAL_WARDROBE,
+  );
+  assert.equal(camelSkirt.asset.id, 'camel-skirt');
+  assert.equal(camelSkirt.tintZone, 'none');
+
+  // Dedicated full Huashang ensemble: velvet pankou vest + moon-white pankou top + MaMian skirt
+  const huashangFull = resolveMirrorLook(
+    {
+      outerwearId: 'hs-velvet-vest',
+      topId: 'hs-pankou-top',
+      bottomId: 'hs-mamian-skirt',
+      dressId: null,
+      shoesId: 'obsidian-penny-loafers',
+    },
+    INITIAL_WARDROBE,
+  );
+  assert.equal(huashangFull.asset.id, 'huashang-full');
+  assert.equal(huashangFull.tintZone, 'none');
+
+  // Upgraded 3-angle turntables for velvet vest & bamboo qipao
+  const velvetMulti = resolveMirrorLook(
+    {
+      outerwearId: 'hs-velvet-vest',
+      topId: 'champagne-silk-blouse',
+      bottomId: 'oat-tailored-trousers',
+      dressId: null,
+      shoesId: 'obsidian-penny-loafers',
+    },
+    INITIAL_WARDROBE,
+  );
+  assert.equal(velvetMulti.asset.turntableUrls?.length, 3);
+
+  const qipaoMulti = resolveMirrorLook(
+    {
+      outerwearId: null,
+      topId: null,
+      bottomId: null,
+      dressId: 'hs-qipao-dress',
+      shoesId: 'obsidian-penny-loafers',
+    },
+    INITIAL_WARDROBE,
+  );
+  assert.equal(qipaoMulti.asset.turntableUrls?.length, 3);
 });
 

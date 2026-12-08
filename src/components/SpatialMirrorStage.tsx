@@ -304,7 +304,13 @@ const FRAGMENT_SHADER = `
     return outCol;
   }
 
-  // Real-time Sobel micro-normal reconstruction + Blinn-Phong studio relighting + micro-clarity
+  // Smooth Leica filmic highlight shoulder so ivory silk & sunlit wool never clip to harsh white
+  vec3 filmicRollOff(vec3 c) {
+    vec3 excess = max(c - vec3(0.86), vec3(0.0));
+    return min(c, vec3(0.86)) + excess / (vec3(1.0) + excess * 2.25);
+  }
+
+  // Real-time Sobel micro-normal reconstruction + Blinn-Phong studio relighting + Leica optical polish
   vec3 applyMicroReliefRelighting(vec3 col, vec2 p, float depth, vec2 texel) {
     // 4-tap luminance gradient for authentic fabric weave & fold micro-normals
     vec3 cL = sampleTurntable(clamp(p - vec2(texel.x, 0.0), vec2(0.002), vec2(0.998)), depth);
@@ -315,12 +321,14 @@ const FRAGMENT_SHADER = `
     float gx = luma(cR) - luma(cL);
     float gy = luma(cU) - luma(cD);
 
-    // Subtle Leica micro-clarity unsharp detail strictly on foreground garments
+    // Optical Leica 50mm f/2.8 separation: crisp micro-clarity on foreground textiles + gentle studio wall softness
     vec3 blur4 = (cL + cR + cD + cU) * 0.25;
-    col = clamp(col + (col - blur4) * 0.22 * depth, 0.0, 1.0);
+    float bgSoftMask = (1.0 - smoothstep(0.05, 0.28, depth)) * 0.26;
+    col = mix(col, blur4, bgSoftMask);
+    col = clamp(col + (col - blur4) * 0.25 * depth, 0.0, 1.0);
 
     // Procedural high-frequency fabric micro-weave & anisotropic sheen (crisp on zoom & 2.4x loupe)
-    float detailGain = clamp((uZoom - 0.85) * 0.55 + (uLoupe.z > 0.5 ? 0.55 : 0.24), 0.18, 1.0);
+    float detailGain = clamp((uZoom - 0.85) * 0.58 + (uLoupe.z > 0.5 ? 0.58 : 0.26), 0.20, 1.0);
     float garmentBody = smoothstep(0.36, 0.78, depth) * smoothstep(0.14, 0.22, p.y) * smoothstep(0.74, 0.66, p.y);
     float weaveSignal = 0.0;
     if (uFabricType < 0.5) {
@@ -333,8 +341,8 @@ const FRAGMENT_SHADER = `
       // 2: Selvedge Denim — crisp 45° twill
       weaveSignal = sin((p.x * 480.0 - p.y * 480.0)) * 0.8;
     } else if (uFabricType < 3.5) {
-      // 3: Heavy Silk / Brocade — ultra-fine sheen weft
-      weaveSignal = sin(p.y * 740.0) * 0.35 + sin((p.x * 360.0 + p.y * 360.0)) * 0.2;
+      // 3: Heavy Silk / Brocade / Velvet — ultra-fine sheen weft
+      weaveSignal = sin(p.y * 740.0) * 0.38 + sin((p.x * 360.0 + p.y * 360.0)) * 0.22;
     } else if (uFabricType < 4.5) {
       // 4: Crisp Poplin Cotton — balanced micro cross-weave
       weaveSignal = sin(p.x * 560.0) * sin(p.y * 560.0) * 0.65;
@@ -342,12 +350,12 @@ const FRAGMENT_SHADER = `
       // 5: Calfskin Leather — soft pebble micro-grain
       weaveSignal = sin(p.x * 390.0 + sin(p.y * 310.0) * 1.4) * 0.55;
     }
-    col = clamp(col * (1.0 + weaveSignal * 0.018 * garmentBody * detailGain), 0.0, 1.0);
+    col = clamp(col * (1.0 + weaveSignal * 0.019 * garmentBody * detailGain), 0.0, 1.0);
 
     // Cylindrical body macro-normal blended with Sobel fabric fold micro-normal
     vec3 bodyNormal = normalize(vec3((p.x - 0.5) * 1.9 + uYaw * 0.45, (p.y - 0.55) * 0.5, 1.0));
-    vec3 microNormal = normalize(vec3(-gx * 3.8, -gy * 3.8, 1.0));
-    vec3 N = normalize(mix(bodyNormal, microNormal, 0.58 * depth));
+    vec3 microNormal = normalize(vec3(-gx * 4.0, -gy * 4.0, 1.0));
+    vec3 N = normalize(mix(bodyNormal, microNormal, 0.60 * depth));
 
     // Interactive key-light vector driven by uLightPos (draggable in Move-Light mode)
     vec3 L = normalize(vec3((uLightPos.x - p.x) * 1.65, (uLightPos.y - p.y) * 1.35, 0.62));
@@ -355,9 +363,11 @@ const FRAGMENT_SHADER = `
     vec3 H = normalize(L + V);
 
     float ndotl = max(dot(N, L), 0.0);
-    float spec = pow(max(dot(N, H), 0.0), mix(18.0, 44.0, uFabricSheen)) * (0.08 + uFabricSheen * 0.15) * depth;
-    // Soft Fresnel grazing catch-light along fabric folds (stronger on silk & leather)
-    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.5) * (0.035 + uFabricSheen * 0.065) * garmentBody;
+    float spec = pow(max(dot(N, H), 0.0), mix(18.0, 46.0, uFabricSheen)) * (0.08 + uFabricSheen * 0.16) * depth;
+    // Soft Fresnel grazing catch-light along fabric folds & silhouette edge (elevates silk, velvet & jacquard)
+    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.3) * (0.04 + uFabricSheen * 0.075) * garmentBody;
+    float contourRim = smoothstep(0.24, 0.66, depth) * (1.0 - smoothstep(0.68, 0.96, depth)) * smoothstep(0.12, 0.25, p.y);
+    float plinthBounce = smoothstep(0.32, 0.08, p.y) * depth;
     float lum = luma(col);
 
     // Subtle interactive key-light directional shading lift
@@ -365,41 +375,43 @@ const FRAGMENT_SHADER = `
     float keyLift = mix(0.92, 1.11, ndotl * 0.65 + lightFalloff * 0.35);
 
     if (uLightMode < 0.5) {
-      // 0: Daylight Salon — crisp balanced natural light + tactile fabric specular glints
-      vec3 lit = col * mix(1.0, keyLift, 0.45 * depth);
-      lit += vec3(1.0, 0.99, 0.96) * (spec * 0.72 + fresnel * 0.85);
-      return lit;
+      // 0: Daylight Salon — crisp balanced natural light + tactile fabric specular glints & studio rim separation
+      vec3 lit = col * mix(1.0, keyLift, 0.46 * depth);
+      lit += vec3(1.0, 0.99, 0.96) * (spec * 0.74 + fresnel * 0.90 + contourRim * 0.032);
+      lit += vec3(0.98, 0.95, 0.89) * plinthBounce * 0.025;
+      return filmicRollOff(lit);
     } else if (uLightMode < 1.5) {
-      // 1: Golden Hour — 3600K sun + diagonal architectural Venetian window-blind sunbeams
+      // 1: Golden Hour — 3600K sun + diagonal architectural Venetian window-blind sunbeams + warm stone bounce
       float diag = (p.x * 0.85 + p.y * 0.62) * 9.5 + (uLightPos.x - 0.5) * 2.4 + uYaw * 0.7;
       float blinds = smoothstep(0.15, 0.85, sin(diag) * 0.5 + 0.5);
       float sunBeam = mix(0.84, 1.19, blinds * smoothstep(0.05, 0.95, p.x + 0.25));
       vec3 warm = col * vec3(1.09, 0.99, 0.86) * sunBeam * mix(0.95, keyLift, 0.5);
-      warm += vec3(1.0, 0.82, 0.54) * spec * 1.15;
+      warm += vec3(1.0, 0.82, 0.54) * (spec * 1.15 + fresnel * 0.65);
       float rim = smoothstep(0.32, 0.85, depth) * exp(-pow((p.x - 0.36) / 0.14, 2.0)) * 0.10;
-      warm += vec3(1.0, 0.76, 0.44) * rim;
-      return warm;
+      warm += vec3(1.0, 0.76, 0.44) * (rim + contourRim * 0.05 + plinthBounce * 0.045);
+      return filmicRollOff(warm);
     } else if (uLightMode < 2.5) {
-      // 2: Runway Dark — sculpted gallery spotlight anchored to interactive key light (no synthetic wall halo)
+      // 2: Runway Dark — sculpted gallery spotlight anchored to interactive key light + crisp contour separation
       float spotDist = length((p - vec2(mix(0.5, uLightPos.x, 0.55), mix(0.56, uLightPos.y, 0.35))) * vec2(1.42, 0.92));
       float spot = smoothstep(0.88, 0.14, spotDist);
       float figureLift = mix(0.20, 1.10, clamp(spot * 0.88 + depth * 0.32, 0.0, 1.0));
       vec3 moody = col * figureLift * mix(0.94, keyLift, 0.55);
       moody = mix(vec3(0.032, 0.036, 0.046), moody, 0.94);
-      moody += vec3(0.88, 0.92, 1.0) * (spec * 1.35 + smoothstep(0.45, 0.92, depth) * smoothstep(0.30, 0.85, lum) * 0.06);
-      return moody;
+      moody += vec3(0.88, 0.92, 1.0) * (spec * 1.38 + fresnel * 0.95 + contourRim * 0.065 + smoothstep(0.45, 0.92, depth) * smoothstep(0.30, 0.85, lum) * 0.055);
+      moody += vec3(0.78, 0.74, 0.66) * plinthBounce * 0.035;
+      return filmicRollOff(moody);
     } else {
       // 3: Tokyo Rainy Night — deep indigo ambiance + dual amber/cyan directional rim & normal specular
       vec3 nightBase = col * vec3(0.56, 0.64, 0.84) * mix(0.44, 1.06, depth) * mix(0.95, keyLift, 0.5);
       float leftRim = smoothstep(0.35, 0.88, depth) * smoothstep(0.60, 0.34, p.x);
       float rightRim = smoothstep(0.35, 0.88, depth) * smoothstep(0.40, 0.66, p.x);
-      nightBase += vec3(1.0, 0.62, 0.34) * leftRim * (0.11 + lum * 0.10);
-      nightBase += vec3(0.28, 0.74, 1.0) * rightRim * (0.11 + lum * 0.09);
-      nightBase += vec3(0.65, 0.82, 1.0) * spec * 1.25;
+      nightBase += vec3(1.0, 0.62, 0.34) * (leftRim * (0.11 + lum * 0.10) + contourRim * smoothstep(0.55, 0.35, p.x) * 0.07);
+      nightBase += vec3(0.28, 0.74, 1.0) * (rightRim * (0.11 + lum * 0.09) + contourRim * smoothstep(0.45, 0.65, p.x) * 0.07);
+      nightBase += vec3(0.65, 0.82, 1.0) * (spec * 1.25 + fresnel * 0.75);
       float bgOnly = 1.0 - smoothstep(0.15, 0.5, depth);
       float bokeh = smoothstep(0.86, 0.98, sin(p.x * 19.0 + uTime * 0.35) * cos(p.y * 14.0 - uTime * 0.25));
       nightBase += vec3(0.85, 0.68, 0.52) * bokeh * bgOnly * 0.13;
-      return nightBase;
+      return filmicRollOff(nightBase);
     }
   }
 
@@ -1528,7 +1540,11 @@ export const SpatialMirrorStage = forwardRef<
   };
 
   const isDarkStage = LIGHTING_META[lightingMood].isDarkStage;
-  const turntable = computeTurntableWeights(hudView.yaw, hasMultiAngle);
+  const turntable = computeTurntableWeights(
+    hudView.yaw,
+    hasMultiAngle,
+    activeTurntableUrls.length,
+  );
   const viewModified = isMirrorViewModified(hudView);
 
   const calloutAnchors = useMemo(() => {
@@ -1617,6 +1633,14 @@ export const SpatialMirrorStage = forwardRef<
             {profile.displayName}
             <span className="mx-1.5 opacity-40">·</span>
             <span className="opacity-80">{turntable.angleLabel}</span>
+            {hasMultiAngle && (
+              <>
+                <span className="mx-1.5 opacity-40">·</span>
+                <span className="text-[#8E6F3E] font-medium">
+                  {activeTurntableUrls.length} 视角
+                </span>
+              </>
+            )}
             <span className="mx-1.5 opacity-40">·</span>
             <span className="font-mono-num opacity-75">
               {Math.round(hudView.zoom * 100)}%
@@ -1922,7 +1946,11 @@ export const SpatialMirrorStage = forwardRef<
               onClick={() => handleAngleScrub(1)}
               className="opacity-75 hover:opacity-100 whitespace-nowrap cursor-pointer"
             >
-              {hasMultiAngle ? '后侧 +60°' : '右侧 +60°'}
+              {activeTurntableUrls.length >= 5
+                ? '后侧 +60°'
+                : activeTurntableUrls.length >= 3
+                  ? '右侧 +45°'
+                  : '右侧 +45°'}
             </button>
             <span className="opacity-25">|</span>
             <button

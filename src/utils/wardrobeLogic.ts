@@ -1155,6 +1155,13 @@ export const MIRROR_LOOK_ASSETS: MirrorLookAsset[] = [
   {
     id: 'velvet-vest-trousers',
     imageUrl: '/src/assets/images/mirror_velvet_vest_look_1796719083237.jpg',
+    leftImageUrl: '/src/assets/images/mirror_velvet_vest_left_1796743517930.jpg',
+    rightImageUrl: '/src/assets/images/mirror_velvet_vest_right_1796743518805.jpg',
+    turntableUrls: [
+      '/src/assets/images/mirror_velvet_vest_left_1796743517930.jpg',
+      '/src/assets/images/mirror_velvet_vest_look_1796719083237.jpg',
+      '/src/assets/images/mirror_velvet_vest_right_1796743518805.jpg',
+    ],
     label: '华裳黛绿丝绒马甲 · 香槟真丝 · 燕麦西裤',
     outerwearId: 'hs-velvet-vest',
     topId: 'champagne-silk-blouse',
@@ -1185,6 +1192,13 @@ export const MIRROR_LOOK_ASSETS: MirrorLookAsset[] = [
   {
     id: 'hs-qipao-column',
     imageUrl: '/src/assets/images/mirror_hs_qipao_look_1796719085059.jpg',
+    leftImageUrl: '/src/assets/images/mirror_hs_qipao_left_1796743536921.jpg',
+    rightImageUrl: '/src/assets/images/mirror_hs_qipao_right_1796743525393.jpg',
+    turntableUrls: [
+      '/src/assets/images/mirror_hs_qipao_left_1796743536921.jpg',
+      '/src/assets/images/mirror_hs_qipao_look_1796719085059.jpg',
+      '/src/assets/images/mirror_hs_qipao_right_1796743525393.jpg',
+    ],
     label: '华裳墨竹提花改良旗袍长裙',
     outerwearId: null,
     topId: null,
@@ -1222,6 +1236,36 @@ export const MIRROR_LOOK_ASSETS: MirrorLookAsset[] = [
       bottom: '#889079',
     },
   },
+  {
+    id: 'camel-skirt',
+    imageUrl: '/src/assets/images/mirror_camel_skirt_look_1796743522663.jpg',
+    label: '暖驼大衣 · 象牙针织 · 鼠尾草真丝百褶裙',
+    outerwearId: 'camel-wool-coat',
+    topId: 'ivory-merino-knit',
+    bottomId: 'sage-pleated-skirt',
+    dressId: null,
+    shoesId: 'espresso-ankle-boots',
+    sourceColors: {
+      outerwear: '#A88258',
+      top: '#EAE4D8',
+      bottom: '#7B856E',
+    },
+  },
+  {
+    id: 'huashang-full',
+    imageUrl: '/src/assets/images/mirror_huashang_full_look_1796743522085.jpg',
+    label: '华裳黛绿丝绒马甲 · 月白盘扣短褂 · 青黛马面裙',
+    outerwearId: 'hs-velvet-vest',
+    topId: 'hs-pankou-top',
+    bottomId: 'hs-mamian-skirt',
+    dressId: null,
+    shoesId: 'obsidian-penny-loafers',
+    sourceColors: {
+      outerwear: '#163B2F',
+      top: '#ECE8DF',
+      bottom: '#263B59',
+    },
+  },
 ];
 
 export const CURATED_LOOK_PRESETS: Array<{
@@ -1241,6 +1285,19 @@ export const CURATED_LOOK_PRESETS: Array<{
       outerwearId: 'camel-wool-coat',
       topId: 'ivory-merino-knit',
       bottomId: 'indigo-wide-denim',
+      dressId: null,
+      shoesId: 'espresso-ankle-boots',
+    },
+  },
+  {
+    id: 'preset-camel-skirt',
+    title: '暖驼大衣 × 真丝百褶',
+    subtitle: '静奢叠穿 · 流动廓形',
+    previewImageUrl: '/src/assets/images/mirror_camel_skirt_look_1796743522663.jpg',
+    outfit: {
+      outerwearId: 'camel-wool-coat',
+      topId: 'ivory-merino-knit',
+      bottomId: 'sage-pleated-skirt',
       dressId: null,
       shoesId: 'espresso-ankle-boots',
     },
@@ -1311,6 +1368,20 @@ export const CURATED_LOOK_PRESETS: Array<{
     },
   },
   {
+    id: 'preset-huashang-full',
+    title: '黛绿马甲 × 青黛马面裙',
+    subtitle: '全套华裳 · 东方高定',
+    previewImageUrl: '/src/assets/images/mirror_huashang_full_look_1796743522085.jpg',
+    isHuashang: true,
+    outfit: {
+      outerwearId: 'hs-velvet-vest',
+      topId: 'hs-pankou-top',
+      bottomId: 'hs-mamian-skirt',
+      dressId: null,
+      shoesId: 'obsidian-penny-loafers',
+    },
+  },
+  {
     id: 'preset-blazer-mamian',
     title: '西装 × 青黛马面裙',
     subtitle: '3 视角转身 · 华裳新中式',
@@ -1321,6 +1392,34 @@ export const CURATED_LOOK_PRESETS: Array<{
       topId: 'ivory-merino-knit',
       bottomId: 'hs-mamian-skirt',
       dressId: null,
+      shoesId: 'obsidian-penny-loafers',
+    },
+  },
+  {
+    id: 'preset-velvet-vest',
+    title: '黛绿丝绒马甲 × 西裤',
+    subtitle: '3 视角转身 · 华裳轻商务',
+    previewImageUrl: '/src/assets/images/mirror_velvet_vest_look_1796719083237.jpg',
+    isHuashang: true,
+    outfit: {
+      outerwearId: 'hs-velvet-vest',
+      topId: 'champagne-silk-blouse',
+      bottomId: 'oat-tailored-trousers',
+      dressId: null,
+      shoesId: 'obsidian-penny-loafers',
+    },
+  },
+  {
+    id: 'preset-hs-qipao',
+    title: '墨竹提花旗袍长裙',
+    subtitle: '3 视角转身 · 华裳礼服',
+    previewImageUrl: '/src/assets/images/mirror_hs_qipao_look_1796719085059.jpg',
+    isHuashang: true,
+    outfit: {
+      outerwearId: null,
+      topId: null,
+      bottomId: null,
+      dressId: 'hs-qipao-dress',
       shoesId: 'obsidian-penny-loafers',
     },
   },
@@ -1339,20 +1438,6 @@ export const CURATED_LOOK_PRESETS: Array<{
     },
   },
   {
-    id: 'preset-velvet-vest',
-    title: '黛绿丝绒马甲 × 西裤',
-    subtitle: '华裳新中式 · 轻商务',
-    previewImageUrl: '/src/assets/images/mirror_velvet_vest_look_1796719083237.jpg',
-    isHuashang: true,
-    outfit: {
-      outerwearId: 'hs-velvet-vest',
-      topId: 'champagne-silk-blouse',
-      bottomId: 'oat-tailored-trousers',
-      dressId: null,
-      shoesId: 'obsidian-penny-loafers',
-    },
-  },
-  {
     id: 'preset-cardigan-denim',
     title: '雾霾蓝开衫 × 德训鞋',
     subtitle: '低饱和冷调 · 松弛日常',
@@ -1363,20 +1448,6 @@ export const CURATED_LOOK_PRESETS: Array<{
       bottomId: 'indigo-wide-denim',
       dressId: null,
       shoesId: 'ivory-minimal-sneakers',
-    },
-  },
-  {
-    id: 'preset-hs-qipao',
-    title: '墨竹提花旗袍长裙',
-    subtitle: '华裳东方 · 极简礼服',
-    previewImageUrl: '/src/assets/images/mirror_hs_qipao_look_1796719085059.jpg',
-    isHuashang: true,
-    outfit: {
-      outerwearId: null,
-      topId: null,
-      bottomId: null,
-      dressId: 'hs-qipao-dress',
-      shoesId: 'obsidian-penny-loafers',
     },
   },
   {
@@ -1451,7 +1522,7 @@ export function resolveMirrorLook(
       score += 55;
       if (outfit.dressId && outfit.dressId === asset.dressId) {
         score += 115;
-        if (focusCategory === 'dress') score += 62;
+        if (focusCategory === 'dress') score += 110;
       }
     } else {
       score -= 80;
@@ -1462,7 +1533,7 @@ export function resolveMirrorLook(
       score += 42;
       if (outfit.outerwearId && outfit.outerwearId === asset.outerwearId) {
         score += 96;
-        if (focusCategory === 'outerwear') score += 62;
+        if (focusCategory === 'outerwear') score += 110;
       } else if (worn.outerwear) {
         if (
           worn.outerwear.silhouette === 'coat' &&
@@ -1486,7 +1557,7 @@ export function resolveMirrorLook(
     // 3. Bottom match (skirt vs pants silhouette must stay honest)
     if (outfit.bottomId && outfit.bottomId === asset.bottomId) {
       score += 58;
-      if (focusCategory === 'bottom') score += 62;
+      if (focusCategory === 'bottom') score += 110;
     } else if (worn.bottom && asset.bottomId) {
       const wantsSkirt = worn.bottom.silhouette === 'skirt';
       const assetIsSkirt =
@@ -1501,7 +1572,7 @@ export function resolveMirrorLook(
     // 4. Top match
     if (outfit.topId && outfit.topId === asset.topId) {
       score += 36;
-      if (focusCategory === 'top') score += 62;
+      if (focusCategory === 'top') score += 110;
     } else if (worn.top) {
       if (
         worn.top.silhouette === 'shirt' &&
