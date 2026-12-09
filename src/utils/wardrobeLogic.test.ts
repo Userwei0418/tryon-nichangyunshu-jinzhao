@@ -5,10 +5,12 @@ import {
   applyFittingRoomGarmentClick,
   applyGarmentToggle,
   computeBodyRigScales,
+  CURATED_LOOK_PRESETS,
   DEFAULT_OUTFIT,
   filterWardrobe,
   INITIAL_WARDROBE,
   isGarmentWorn,
+  MIRROR_LOOK_ASSETS,
   resolveMirrorLook,
   resolveWornGarments,
   rgbToHex,
@@ -241,7 +243,7 @@ test('resolveMirrorLook matches exact editorial studio looks and activates tint 
   assert.equal(dualMix.secondaryTintZone, 'top');
   assert.equal(dualMix.secondaryTintColor, '#EBE2D2');
 
-  // Huashang cross-module MaMian skirt resolves to dedicated 3-angle studio portrait
+  // Huashang cross-module MaMian skirt resolves to dedicated 5-angle studio portrait
   const huashangMix = resolveMirrorLook(
     {
       outerwearId: 'charcoal-arch-blazer',
@@ -254,7 +256,7 @@ test('resolveMirrorLook matches exact editorial studio looks and activates tint 
   );
   assert.equal(huashangMix.asset.id, 'blazer-mamian');
   assert.equal(huashangMix.tintZone, 'none');
-  assert.equal(huashangMix.asset.turntableUrls?.length, 3);
+  assert.equal(huashangMix.asset.turntableUrls?.length, 5);
 });
 
 test('single-garment clicks in Fitting Room ALWAYS switch to the matching studio look immediately', () => {
@@ -344,7 +346,7 @@ test('single-garment clicks in Fitting Room ALWAYS switch to the matching studio
   assert.equal(huashangFull.asset.id, 'huashang-full');
   assert.equal(huashangFull.tintZone, 'none');
 
-  // Upgraded 3-angle turntables for velvet vest & bamboo qipao
+  // Upgraded 5-angle turntables for velvet vest, bamboo qipao, and all multi-angle looks
   const velvetMulti = resolveMirrorLook(
     {
       outerwearId: 'hs-velvet-vest',
@@ -355,7 +357,7 @@ test('single-garment clicks in Fitting Room ALWAYS switch to the matching studio
     },
     INITIAL_WARDROBE,
   );
-  assert.equal(velvetMulti.asset.turntableUrls?.length, 3);
+  assert.equal(velvetMulti.asset.turntableUrls?.length, 5);
 
   const qipaoMulti = resolveMirrorLook(
     {
@@ -367,6 +369,15 @@ test('single-garment clicks in Fitting Room ALWAYS switch to the matching studio
     },
     INITIAL_WARDROBE,
   );
-  assert.equal(qipaoMulti.asset.turntableUrls?.length, 3);
+  assert.equal(qipaoMulti.asset.turntableUrls?.length, 5);
+
+  const multiAngleAssets = MIRROR_LOOK_ASSETS.filter((a) => (a.turntableUrls?.length ?? 0) > 1);
+  assert.equal(multiAngleAssets.length, 10);
+  for (const asset of multiAngleAssets) {
+    assert.equal(asset.turntableUrls?.length, 5, `${asset.id} should support full 5-angle turnaround`);
+  }
+  for (const preset of CURATED_LOOK_PRESETS) {
+    assert.ok(!preset.subtitle.includes('3 视角'), `${preset.id} should not say 3 视角`);
+  }
 });
 

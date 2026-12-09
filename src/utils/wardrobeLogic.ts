@@ -1092,9 +1092,11 @@ export const MIRROR_LOOK_ASSETS: MirrorLookAsset[] = [
     leftImageUrl: '/src/assets/images/mirror_huashang_left_1796718056589.jpg',
     rightImageUrl: '/src/assets/images/mirror_huashang_right_1796718059190.jpg',
     turntableUrls: [
+      '/src/assets/images/mirror_blazer_mamian_back_left_1796828578435.jpg',
       '/src/assets/images/mirror_huashang_left_1796718056589.jpg',
       '/src/assets/images/mirror_huashang_mix_1796704337260.jpg',
       '/src/assets/images/mirror_huashang_right_1796718059190.jpg',
+      '/src/assets/images/mirror_blazer_mamian_back_1796828578435.jpg',
     ],
     label: '炭灰西装 · 象牙针织 · 华裳青黛马面裙',
     outerwearId: 'charcoal-arch-blazer',
@@ -1111,6 +1113,15 @@ export const MIRROR_LOOK_ASSETS: MirrorLookAsset[] = [
   {
     id: 'sage-trench-denim',
     imageUrl: '/src/assets/images/mirror_sage_trench_1796718058696.jpg',
+    leftImageUrl: '/src/assets/images/mirror_sage_trench_left_1796827702507.jpg',
+    rightImageUrl: '/src/assets/images/mirror_sage_trench_right_1796827703348.jpg',
+    turntableUrls: [
+      '/src/assets/images/mirror_sage_trench_back_left_1796828576854.jpg',
+      '/src/assets/images/mirror_sage_trench_left_1796827702507.jpg',
+      '/src/assets/images/mirror_sage_trench_1796718058696.jpg',
+      '/src/assets/images/mirror_sage_trench_right_1796827703348.jpg',
+      '/src/assets/images/mirror_sage_trench_back_1796828576854.jpg',
+    ],
     label: '烟灰防泼水风衣 · 象牙高领 · 原牛丹宁',
     outerwearId: 'sage-storm-trench',
     topId: 'ivory-merino-knit',
@@ -1126,6 +1137,15 @@ export const MIRROR_LOOK_ASSETS: MirrorLookAsset[] = [
   {
     id: 'jacket-trousers',
     imageUrl: '/src/assets/images/mirror_jacket_trousers_1796709284953.jpg',
+    leftImageUrl: '/src/assets/images/mirror_jacket_trousers_left_1796827719682.jpg',
+    rightImageUrl: '/src/assets/images/mirror_jacket_trousers_right_1796827696629.jpg',
+    turntableUrls: [
+      '/src/assets/images/mirror_jacket_trousers_back_left_1796828574307.jpg',
+      '/src/assets/images/mirror_jacket_trousers_left_1796827719682.jpg',
+      '/src/assets/images/mirror_jacket_trousers_1796709284953.jpg',
+      '/src/assets/images/mirror_jacket_trousers_right_1796827696629.jpg',
+      '/src/assets/images/mirror_jacket_trousers_back_1796828574307.jpg',
+    ],
     label: '深咖短款皮衣 · 象牙高领 · 燕麦西装长裤',
     outerwearId: 'slate-cropped-jacket',
     topId: 'ivory-merino-knit',
@@ -1158,9 +1178,11 @@ export const MIRROR_LOOK_ASSETS: MirrorLookAsset[] = [
     leftImageUrl: '/src/assets/images/mirror_velvet_vest_left_1796743517930.jpg',
     rightImageUrl: '/src/assets/images/mirror_velvet_vest_right_1796743518805.jpg',
     turntableUrls: [
+      '/src/assets/images/mirror_velvet_vest_back_left_1796828594512.jpg',
       '/src/assets/images/mirror_velvet_vest_left_1796743517930.jpg',
       '/src/assets/images/mirror_velvet_vest_look_1796719083237.jpg',
       '/src/assets/images/mirror_velvet_vest_right_1796743518805.jpg',
+      '/src/assets/images/mirror_velvet_vest_back_1796828594512.jpg',
     ],
     label: '华裳黛绿丝绒马甲 · 香槟真丝 · 燕麦西裤',
     outerwearId: 'hs-velvet-vest',
@@ -1195,9 +1217,11 @@ export const MIRROR_LOOK_ASSETS: MirrorLookAsset[] = [
     leftImageUrl: '/src/assets/images/mirror_hs_qipao_left_1796743536921.jpg',
     rightImageUrl: '/src/assets/images/mirror_hs_qipao_right_1796743525393.jpg',
     turntableUrls: [
+      '/src/assets/images/mirror_hs_qipao_back_left_1796828579368.jpg',
       '/src/assets/images/mirror_hs_qipao_left_1796743536921.jpg',
       '/src/assets/images/mirror_hs_qipao_look_1796719085059.jpg',
       '/src/assets/images/mirror_hs_qipao_right_1796743525393.jpg',
+      '/src/assets/images/mirror_hs_qipao_back_1796828579368.jpg',
     ],
     label: '华裳墨竹提花改良旗袍长裙',
     outerwearId: null,
@@ -1239,6 +1263,15 @@ export const MIRROR_LOOK_ASSETS: MirrorLookAsset[] = [
   {
     id: 'camel-skirt',
     imageUrl: '/src/assets/images/mirror_camel_skirt_look_1796743522663.jpg',
+    leftImageUrl: '/src/assets/images/mirror_camel_skirt_left_1796827700581.jpg',
+    rightImageUrl: '/src/assets/images/mirror_camel_skirt_right_1796827699618.jpg',
+    turntableUrls: [
+      '/src/assets/images/mirror_camel_skirt_back_left_1796828576493.jpg',
+      '/src/assets/images/mirror_camel_skirt_left_1796827700581.jpg',
+      '/src/assets/images/mirror_camel_skirt_look_1796743522663.jpg',
+      '/src/assets/images/mirror_camel_skirt_right_1796827699618.jpg',
+      '/src/assets/images/mirror_camel_skirt_back_1796828576493.jpg',
+    ],
     label: '暖驼大衣 · 象牙针织 · 鼠尾草真丝百褶裙',
     outerwearId: 'camel-wool-coat',
     topId: 'ivory-merino-knit',
@@ -1292,7 +1325,7 @@ export const CURATED_LOOK_PRESETS: Array<{
   {
     id: 'preset-camel-skirt',
     title: '暖驼大衣 × 真丝百褶',
-    subtitle: '静奢叠穿 · 流动廓形',
+    subtitle: '5 视角转身 · 流动廓形',
     previewImageUrl: '/src/assets/images/mirror_camel_skirt_look_1796743522663.jpg',
     outfit: {
       outerwearId: 'camel-wool-coat',
@@ -1344,7 +1377,7 @@ export const CURATED_LOOK_PRESETS: Array<{
   {
     id: 'preset-sage-trench',
     title: '烟灰风衣 × 原牛',
-    subtitle: '微雨挡风 · 通勤主力',
+    subtitle: '5 视角转身 · 通勤主力',
     previewImageUrl: '/src/assets/images/mirror_sage_trench_1796718058696.jpg',
     outfit: {
       outerwearId: 'sage-storm-trench',
@@ -1357,7 +1390,7 @@ export const CURATED_LOOK_PRESETS: Array<{
   {
     id: 'preset-jacket-trousers',
     title: '短皮衣 × 燕麦裤',
-    subtitle: '利落防风 · 高腰比例',
+    subtitle: '5 视角转身 · 高腰比例',
     previewImageUrl: '/src/assets/images/mirror_jacket_trousers_1796709284953.jpg',
     outfit: {
       outerwearId: 'slate-cropped-jacket',
@@ -1384,7 +1417,7 @@ export const CURATED_LOOK_PRESETS: Array<{
   {
     id: 'preset-blazer-mamian',
     title: '西装 × 青黛马面裙',
-    subtitle: '3 视角转身 · 华裳新中式',
+    subtitle: '5 视角转身 · 华裳新中式',
     previewImageUrl: '/src/assets/images/mirror_huashang_mix_1796704337260.jpg',
     isHuashang: true,
     outfit: {
@@ -1398,7 +1431,7 @@ export const CURATED_LOOK_PRESETS: Array<{
   {
     id: 'preset-velvet-vest',
     title: '黛绿丝绒马甲 × 西裤',
-    subtitle: '3 视角转身 · 华裳轻商务',
+    subtitle: '5 视角转身 · 华裳轻商务',
     previewImageUrl: '/src/assets/images/mirror_velvet_vest_look_1796719083237.jpg',
     isHuashang: true,
     outfit: {
@@ -1412,7 +1445,7 @@ export const CURATED_LOOK_PRESETS: Array<{
   {
     id: 'preset-hs-qipao',
     title: '墨竹提花旗袍长裙',
-    subtitle: '3 视角转身 · 华裳礼服',
+    subtitle: '5 视角转身 · 华裳礼服',
     previewImageUrl: '/src/assets/images/mirror_hs_qipao_look_1796719085059.jpg',
     isHuashang: true,
     outfit: {

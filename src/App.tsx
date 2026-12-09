@@ -800,6 +800,7 @@ export default function App() {
                 lightingMood={lightingMood}
                 onLightingChange={setLightingMood}
                 onCaptureLook={handleCaptureLook}
+                onSwitchTo3D={() => setStageEngine('3d')}
               />
             )}
           </section>

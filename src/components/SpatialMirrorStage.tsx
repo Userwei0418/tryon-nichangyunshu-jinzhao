@@ -113,6 +113,7 @@ interface SpatialMirrorStageProps {
   lightingMood: LightingMoodId;
   onLightingChange: (mood: LightingMoodId) => void;
   onCaptureLook: () => void;
+  onSwitchTo3D?: () => void;
 }
 
 const VERTEX_SHADER = `
@@ -261,9 +262,9 @@ const FRAGMENT_SHADER = `
     float hDelta = (uHeightScale - 1.0) * 0.36;
     float yShift = (uv.y - 0.52) * (-hDelta) * centerMask * smoothstep(0.06, 0.22, uv.y) * smoothstep(0.96, 0.84, uv.y);
 
-    float shoulderBand = exp(-pow((uv.y - 0.67) / 0.11, 2.0));
-    float waistBand    = exp(-pow((uv.y - 0.54) / 0.08, 2.0));
-    float hipBand      = exp(-pow((uv.y - 0.43) / 0.11, 2.0));
+    float shoulderBand = exp(-pow((uv.y - 0.73) / 0.10, 2.0));
+    float waistBand    = exp(-pow((uv.y - 0.58) / 0.08, 2.0));
+    float hipBand      = exp(-pow((uv.y - 0.48) / 0.10, 2.0));
 
     float widthFactor = 1.0
       + (uShoulderScale - 1.0) * 0.40 * shoulderBand
@@ -336,52 +337,40 @@ const FRAGMENT_SHADER = `
     vec2 midUv = applyProjectiveMat(uMidPerspMat, baseUv);
     vec2 farUv = applyProjectiveMat(uFarPerspMat, baseUv);
 
-    // Subtle perspective-tilted wall-to-floor horizon line
-    float horizonSlope = uYaw * 0.0055 * (baseUv.x - 0.5);
-    float floorY = 0.190 - uPitch * 0.015 + horizonSlope;
-    // Soft optical depth-of-field horizon transition (lens CoC softness at wall distance)
-    float isWall = smoothstep(floorY - 0.008, floorY + 0.008, baseUv.y);
+    // Subtle studio floor horizon (stationary room architecture — person turns on plinth, wall never slides sideways)
+    float floorY = 0.190 - uPitch * 0.012;
+    // Soft optical depth-of-field cyclorama cove transition (seamless curved studio wall-to-floor sweep)
+    float isWall = smoothstep(floorY - 0.014, floorY + 0.014, baseUv.y);
 
-    // Soft defocused mineral limewash plaster texture (low-frequency velvety bokeh grain, zero digital harshness)
-    float plasterSoftA = valueNoise(midUv * vec2(4.5, 6.0));
-    float plasterSoftB = valueNoise(midUv * vec2(12.0, 16.0));
-    float plasterGrain = (plasterSoftA - 0.5) * 0.024 + (plasterSoftB - 0.5) * 0.008;
+    // Soft defocused mineral limewash plaster texture anchored to stationary studio room
+    float plasterSoftA = valueNoise(midUv * vec2(4.2, 5.6));
+    float plasterSoftB = valueNoise(midUv * vec2(11.0, 14.5));
+    float plasterGrain = (plasterSoftA - 0.5) * 0.022 + (plasterSoftB - 0.5) * 0.007;
 
-    // Softly defocused recessed architectural gallery wall panels + subtle arched atelier alcove
-    // Wide smoothstep widths simulate authentic f/1.8 shallow depth-of-field blur!
-    float grooveL = exp(-pow((midUv.x - 0.168) / 0.014, 2.0));
-    float grooveR = exp(-pow((midUv.x - 0.832) / 0.014, 2.0));
-    float grooveHiL = exp(-pow((midUv.x - 0.178) / 0.018, 2.0));
-    float grooveHiR = exp(-pow((midUv.x - 0.822) / 0.018, 2.0));
-    float wallGrooveShade = 1.0 - (grooveL + grooveR) * 0.062 + (grooveHiL + grooveHiR) * 0.018;
+    // Seamless cylindrical studio cyclorama dome falloff (ZERO hard vertical wall seams sliding across frame!)
+    float cycCurve = 1.0 - smoothstep(0.28, 0.96, abs(baseUv.x - 0.5) * 1.48) * 0.16;
+    float alcoveGlow = exp(-length((baseUv - vec2(0.5, 0.54)) * vec2(1.42, 0.96)) * 1.35);
 
-    // Soft out-of-focus tall atelier architectural arch behind the subject (subtly frames silhouette)
-    vec2 archP = (midUv - vec2(0.5, 0.54)) / vec2(0.28, 0.42);
-    float archTopDist = length(vec2(archP.x, max(0.0, archP.y - 0.30)));
-    float inArch = 1.0 - smoothstep(0.88, 1.12, archTopDist);
-    float archRecess = inArch * smoothstep(floorY, floorY + 0.08, baseUv.y);
-    float archEdgeLight = smoothstep(0.86, 1.02, archTopDist) * (1.0 - smoothstep(1.02, 1.18, archTopDist)) * smoothstep(0.20, 0.72, midUv.y);
-
-    // Interactive key-light radial gradient across the defocused gallery wall
+    // Interactive key-light radial gradient across the seamless studio cove
     vec2 lightAnchor = vec2(mix(0.5, uLightPos.x, 0.78), mix(0.62, uLightPos.y, 0.72));
     float keyDist = length((farUv - lightAnchor) * vec2(1.04, 0.86));
     float keyWash = exp(-keyDist * 1.15);
     float topGrad = smoothstep(0.08, 0.96, midUv.y);
-    float wallVignette = 1.0 - smoothstep(0.32, 1.02, abs(midUv.x - 0.5) * 1.38) * 0.14;
+    float wallVignette = cycCurve;
 
-    // Soft defocused baseboard AO & upper cornice shadow
-    float baseboardAO = 1.0 - exp(-max(0.0, baseUv.y - floorY) * 48.0) * 0.105;
+    // Soft cyclorama cove floor shadow & upper ceiling vignette
+    float baseboardAO = 1.0 - exp(-max(0.0, baseUv.y - floorY) * 34.0) * 0.085;
     float topShadow = 1.0 - smoothstep(0.86, 1.02, baseUv.y) * 0.085;
 
     // --- 4 Continuous Mood Atmospheres (computed cleanly & smoothly blended via uMoodWeights) ---
 
-    // 0) Daylight Salon — Parisian north-facing atelier with frosted tall-window soft bokeh bloom
+    // 0) Daylight Salon — Parisian north-facing seamless cyclorama atelier with frosted soft skylight bloom
     float dayWindowBloom = exp(-length((farUv - vec2(0.14, 0.68)) * vec2(1.35, 0.78)) * 1.45);
     float dayBokehSoft =
       bokehDisc(farUv, vec2(0.18, 0.74), 0.14, 0.65) * 0.45 +
       bokehDisc(farUv, vec2(0.82, 0.66), 0.12, 0.70) * 0.25;
-    vec3 wallDay = mix(vec3(0.838, 0.820, 0.790), vec3(0.935, 0.920, 0.892), clamp(keyWash * 0.62 + topGrad * 0.22 + dayWindowBloom * 0.34, 0.0, 1.0));
-    wallDay = mix(wallDay, wallDay * 0.968, archRecess * 0.65) + vec3(0.99, 0.97, 0.94) * (archEdgeLight * 0.025 + dayBokehSoft * 0.055);
+    vec3 wallDay = mix(vec3(0.838, 0.820, 0.790), vec3(0.935, 0.920, 0.892), clamp(keyWash * 0.56 + topGrad * 0.22 + dayWindowBloom * 0.30 + alcoveGlow * 0.16, 0.0, 1.0));
+    wallDay += vec3(0.99, 0.97, 0.94) * (dayBokehSoft * 0.055);
     vec3 floorDay = mix(vec3(0.778, 0.758, 0.726), vec3(0.862, 0.844, 0.814), smoothstep(floorY, 0.0, baseUv.y) * 0.75 + keyWash * 0.25);
     vec3 plinthTopDay = vec3(0.898, 0.878, 0.844);
     vec3 plinthSideDay = vec3(0.788, 0.766, 0.728);
@@ -394,8 +383,8 @@ const FRAGMENT_SHADER = `
       bokehDisc(farUv, vec2(0.20 + sin(uTime * 0.18) * 0.008, 0.76), 0.13, 0.62) * 0.65 +
       bokehDisc(farUv, vec2(0.32, 0.60 + cos(uTime * 0.15) * 0.007), 0.085, 0.58) * 0.52 +
       bokehDisc(farUv, vec2(0.79, 0.72), 0.11, 0.68) * 0.38;
-    vec3 wallGold = mix(vec3(0.685, 0.590, 0.495), vec3(0.955, 0.835, 0.665), clamp(keyWash * 0.48 + softBlinds * sunSweep * 0.52, 0.0, 1.0));
-    wallGold = mix(wallGold, wallGold * 0.95, archRecess * 0.60) + vec3(1.0, 0.84, 0.54) * (goldBokeh * 0.16 + archEdgeLight * 0.045);
+    vec3 wallGold = mix(vec3(0.685, 0.590, 0.495), vec3(0.955, 0.835, 0.665), clamp(keyWash * 0.46 + softBlinds * sunSweep * 0.50 + alcoveGlow * 0.12, 0.0, 1.0));
+    wallGold += vec3(1.0, 0.84, 0.54) * (goldBokeh * 0.16);
     vec3 floorGold = mix(vec3(0.625, 0.542, 0.455), vec3(0.845, 0.730, 0.590), smoothstep(floorY, 0.0, baseUv.y) * (0.55 + softBlinds * 0.45));
     vec3 plinthTopGold = vec3(0.902, 0.812, 0.692);
     vec3 plinthSideGold = vec3(0.715, 0.622, 0.518);
@@ -411,7 +400,7 @@ const FRAGMENT_SHADER = `
       bokehDisc(farUv, vec2(0.83, 0.75), 0.072, 0.52) * 0.62 +
       bokehDisc(farUv, vec2(0.75, 0.61), 0.042, 0.46) * 0.42;
     vec3 wallDark = mix(vec3(0.052, 0.058, 0.074), vec3(0.215, 0.228, 0.262), clamp(cone * 0.78 + darkHaze * 0.28 + keyWash * 0.18, 0.0, 1.0));
-    wallDark += vec3(0.95, 0.86, 0.72) * darkBokeh * 0.14 + vec3(0.65, 0.74, 0.92) * archEdgeLight * 0.055;
+    wallDark += vec3(0.95, 0.86, 0.72) * darkBokeh * 0.14;
     vec3 floorDark = mix(vec3(0.044, 0.049, 0.062), vec3(0.158, 0.166, 0.190), exp(-pow((baseUv.x - coneX) / 0.34, 2.0)) * (0.65 + smoothstep(floorY, 0.0, baseUv.y) * 0.35));
     vec3 plinthTopDark = vec3(0.258, 0.256, 0.262);
     vec3 plinthSideDark = vec3(0.118, 0.122, 0.138);
@@ -446,7 +435,7 @@ const FRAGMENT_SHADER = `
     vec3 plinthTopBase = plinthTopDay * wDay + plinthTopGold * wGold + plinthTopDark * wDark + plinthTopTokyo * wTokyo;
     vec3 plinthSideBase = plinthSideDay * wDay + plinthSideGold * wGold + plinthSideDark * wDark + plinthSideTokyo * wTokyo;
 
-    vec3 wallCol = (wallBase + plasterGrain) * wallVignette * wallGrooveShade * baseboardAO * topShadow;
+    vec3 wallCol = (wallBase + plasterGrain) * wallVignette * baseboardAO * topShadow;
 
     // Optical depth-separation subtle studio hair-bounce mist behind model silhouette
     float depthMist = exp(-length((baseUv - vec2(0.5, 0.55)) * vec2(1.65, 1.10)) * 1.85);
@@ -913,6 +902,7 @@ export const SpatialMirrorStage = forwardRef<
     lightingMood,
     onLightingChange,
     onCaptureLook,
+    onSwitchTo3D,
   },
   ref,
 ) {
@@ -1521,43 +1511,46 @@ export const SpatialMirrorStage = forwardRef<
         // Update exact collinearity-preserving 3x3 projective homography matrices (zero GC!)
         const hx = currentHoverRef.current.x;
         const hy = currentHoverRef.current.y;
+        const hasRealMultiAngles = frames.length > 1;
         const effectiveLocalYaw =
-          presetJumpTargetIdxRef.current !== null
-            ? (cur.yaw - tgt.yaw) * 0.45
-            : frames.length > 1
-              ? sample.localYaw
-              : cur.yaw;
+          !hasRealMultiAngles
+            ? 0
+            : presetJumpTargetIdxRef.current !== null
+              ? (cur.yaw - tgt.yaw) * 0.45
+              : sample.localYaw;
 
-        // Plane 0 (Foreground Subject): gentle <= 4.2° projective yaw -> 100% straight lapels & face, silky 2.5D turn!
-        const fgYawRad = effectiveLocalYaw * 0.072 + hx * 0.022;
-        const fgPitchRad = cur.pitch * 0.042 + hy * 0.014;
+        // Plane 0 (Foreground Subject): gentle <= 4.0° projective yaw ONLY during real multi-angle turns
+        const fgYawRad = effectiveLocalYaw * 0.068 + hx * 0.018;
+        const fgPitchRad = cur.pitch * 0.038 + hy * 0.012;
         fgPerspMat.fromArray(
-          computePerspectiveHomography3x3(fgYawRad, fgPitchRad, 4.2, -hx * 0.0035, -hy * 0.0022),
+          computePerspectiveHomography3x3(fgYawRad, fgPitchRad, 4.3, -hx * 0.0028, -hy * 0.0018),
         );
 
-        // Plane 1 (Mid Architectural Studio Wall & Defocused Window Arch): true inverse 2.5D orbit
-        const midYawRad = -cur.yaw * 0.21 - hx * 0.048;
-        const midPitchRad = -cur.pitch * 0.065 - hy * 0.022;
+        // Plane 1 (Stationary Seamless Cyclorama Studio Room): stays rock-solid anchored while the person turns!
+        // Only subtle passive head-breathing micro-parallax from hover (zero sliding flat wall board!)
+        const midYawRad = -hx * 0.016;
+        const midPitchRad = -cur.pitch * 0.025 - hy * 0.012;
         midPerspMat.fromArray(
           computePerspectiveHomography3x3(
             midYawRad,
             midPitchRad,
-            2.7,
-            -cur.yaw * 0.062 - hx * 0.012,
-            -cur.pitch * 0.018 - hy * 0.006,
+            3.6,
+            -hx * 0.006,
+            -cur.pitch * 0.008 - hy * 0.004,
           ),
         );
 
-        // Plane 2 (Far Optical f/1.8 Bokeh & Skylight Atmosphere): deeper inverse parallax for rich spatial depth
-        const farYawRad = -cur.yaw * 0.30 - hx * 0.072;
-        const farPitchRad = -cur.pitch * 0.088 - hy * 0.030;
+        // Plane 2 (Far Optical f/1.4 Bokeh & Skylight Atmosphere): delicate atmospheric depth drift only
+        const farYawDrive = hasRealMultiAngles ? cur.yaw * 0.028 : 0;
+        const farYawRad = -farYawDrive - hx * 0.026;
+        const farPitchRad = -cur.pitch * 0.040 - hy * 0.016;
         farPerspMat.fromArray(
           computePerspectiveHomography3x3(
             farYawRad,
             farPitchRad,
-            2.25,
-            -cur.yaw * 0.108 - hx * 0.021,
-            -cur.pitch * 0.028 - hy * 0.010,
+            3.1,
+            -(hasRealMultiAngles ? cur.yaw * 0.016 : 0) - hx * 0.012,
+            -cur.pitch * 0.012 - hy * 0.006,
           ),
         );
 
@@ -1654,9 +1647,13 @@ export const SpatialMirrorStage = forwardRef<
       angleFadeRef.current = 1.0;
       uniforms.uAngleFade.value = 1.0;
     }
-    if (isNewLook && activeTurntableUrls.length <= 1 && Math.abs(targetViewRef.current.yaw) > 0.04) {
-      targetViewRef.current = { ...targetViewRef.current, yaw: 0 };
-      syncHudThrottled(true);
+    if (activeTurntableUrls.length <= 1) {
+      autoTurnRef.current = false;
+      setAutoTurn(false);
+      if (Math.abs(targetViewRef.current.yaw) > 0.005) {
+        targetViewRef.current = { ...targetViewRef.current, yaw: 0 };
+        syncHudThrottled(true);
+      }
     }
 
     loadMirrorAsset(nextUrl, (asset) => {
@@ -1706,17 +1703,31 @@ export const SpatialMirrorStage = forwardRef<
       requestRenderRef.current();
     });
 
-    // Load & GPU-initialize ALL multi-angle studio cutouts for active look immediately
+    // Load & GPU-initialize ALL multi-angle studio cutouts progressively so clicking any angle responds immediately
     if (activeTurntableUrls.length > 1) {
-      const loadedSlots: Array<CachedMirrorAsset | null> = new Array(
-        activeTurntableUrls.length,
-      ).fill(null);
-      let loadedCount = 0;
+      const loadedSlots: Array<CachedMirrorAsset | null> = activeTurntableUrls.map(
+        (u) => assetCacheRef.current.get(u) ?? null,
+      );
+      const frontIdx = Math.floor(activeTurntableUrls.length / 2);
 
-      const allCached = activeTurntableUrls.every((u) => assetCacheRef.current.has(u));
+      const syncReadyFrames = () => {
+        const fallback =
+          assetCacheRef.current.get(nextUrl) ??
+          loadedSlots[frontIdx] ??
+          loadedSlots.find((s): s is CachedMirrorAsset => s !== null) ??
+          null;
+        if (!fallback) return;
+        turntableFramesRef.current = loadedSlots.map((slot) => slot ?? fallback);
+        const u = uniformsRef.current;
+        if (u) {
+          u.uHasAngles.value = 1.0;
+          requestRenderRef.current();
+        }
+      };
+
+      const allCached = loadedSlots.every((s) => s !== null);
       if (allCached) {
-        const ready = activeTurntableUrls.map((u) => assetCacheRef.current.get(u)!);
-        turntableFramesRef.current = ready;
+        turntableFramesRef.current = loadedSlots as CachedMirrorAsset[];
         uniforms.uHasAngles.value = 1.0;
         requestRenderRef.current();
       } else {
@@ -1724,22 +1735,13 @@ export const SpatialMirrorStage = forwardRef<
           turntableFramesRef.current = [];
           uniforms.uHasAngles.value = 0.0;
         }
+        syncReadyFrames();
         activeTurntableUrls.forEach((url, idx) => {
+          if (loadedSlots[idx]) return;
           loadMirrorAsset(url, (asset) => {
             if (cancelled) return;
-            if (!loadedSlots[idx]) {
-              loadedSlots[idx] = asset;
-              loadedCount += 1;
-            }
-            if (loadedCount === activeTurntableUrls.length) {
-              const ready = loadedSlots as CachedMirrorAsset[];
-              turntableFramesRef.current = ready;
-              const u = uniformsRef.current;
-              if (u) {
-                u.uHasAngles.value = 1.0;
-                requestRenderRef.current();
-              }
-            }
+            loadedSlots[idx] = asset;
+            syncReadyFrames();
           });
         });
       }
@@ -1942,6 +1944,7 @@ export const SpatialMirrorStage = forwardRef<
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
       if (e.key === 'ArrowLeft') {
+        if (turntableFramesRef.current.length <= 1) return;
         autoTurnRef.current = false;
         setAutoTurn(false);
         presetJumpTargetIdxRef.current = null;
@@ -1954,6 +1957,7 @@ export const SpatialMirrorStage = forwardRef<
         requestRenderRef.current();
         syncHudThrottled(true);
       } else if (e.key === 'ArrowRight') {
+        if (turntableFramesRef.current.length <= 1) return;
         autoTurnRef.current = false;
         setAutoTurn(false);
         presetJumpTargetIdxRef.current = null;
@@ -1995,6 +1999,7 @@ export const SpatialMirrorStage = forwardRef<
   };
 
   const handleToggleAutoTurn = () => {
+    if (!hasMultiAngle) return;
     const next = !autoTurnRef.current;
     autoTurnRef.current = next;
     setAutoTurn(next);
@@ -2032,6 +2037,7 @@ export const SpatialMirrorStage = forwardRef<
   };
 
   const handleAngleScrub = (nextYaw: number) => {
+    if (!hasMultiAngle) return;
     stopMotion();
     presetJumpTargetIdxRef.current = null;
     targetViewRef.current = {
@@ -2043,10 +2049,11 @@ export const SpatialMirrorStage = forwardRef<
   };
 
   const handleAnglePreset = (nextYaw: number) => {
+    if (!hasMultiAngle) return;
     stopMotion();
-    const frames = turntableFramesRef.current;
-    if (frames.length > 1) {
-      const destSample = resolveTurntableSample(nextYaw, frames.length, 0);
+    const angleCount = Math.max(activeTurntableUrls.length, turntableFramesRef.current.length);
+    if (angleCount > 1) {
+      const destSample = resolveTurntableSample(nextYaw, angleCount, 0);
       presetJumpTargetIdxRef.current = destSample.primaryIndex;
     } else {
       presetJumpTargetIdxRef.current = null;
@@ -2110,11 +2117,16 @@ export const SpatialMirrorStage = forwardRef<
         setSplitX(Math.min(0.85, Math.max(0.15, nx)));
       } else {
         const prev = targetViewRef.current;
+        // On single-angle studio photos, horizontal drag pans/adjusts light smoothly instead of faking a body turn
+        const effectiveMode: MirrorInteractMode =
+          !hasMultiAngle && interactMode === 'turn' && !dragStateRef.current.forcePan
+            ? 'light'
+            : interactMode;
         const next = applyDragGesture(
           prev,
           dxNorm,
           dyNorm,
-          interactMode,
+          effectiveMode,
           dragStateRef.current.forcePan,
         );
         targetViewRef.current = next;
@@ -2407,15 +2419,13 @@ export const SpatialMirrorStage = forwardRef<
           <p className="text-xs font-medium tracking-wide">
             {profile.displayName}
             <span className="mx-1.5 opacity-40">·</span>
-            <span className="opacity-80">{turntable.angleLabel}</span>
-            {hasMultiAngle && (
-              <>
-                <span className="mx-1.5 opacity-40">·</span>
-                <span className="text-[#8E6F3E] font-medium">
-                  {activeTurntableUrls.length} 视角
-                </span>
-              </>
-            )}
+            <span className="opacity-80">
+              {hasMultiAngle ? turntable.angleLabel : '正面实拍'}
+            </span>
+            <span className="mx-1.5 opacity-40">·</span>
+            <span className={hasMultiAngle ? 'text-[#8E6F3E] font-medium' : 'opacity-65'}>
+              {hasMultiAngle ? `${activeTurntableUrls.length} 视角` : '单视角'}
+            </span>
             <span className="mx-1.5 opacity-40">·</span>
             <span className="font-mono-num opacity-75">
               {Math.round(hudView.zoom * 100)}%
@@ -2493,7 +2503,7 @@ export const SpatialMirrorStage = forwardRef<
         >
           {/* Left-inner architectural vertical height rule */}
           <div
-            className={`absolute left-8 top-[14%] bottom-[13%] w-px ${
+            className={`absolute left-8 top-[13%] bottom-[10%] w-px ${
               isDarkStage ? 'bg-[#E5C996]/35' : 'bg-[#8D7448]/35'
             }`}
           >
@@ -2521,9 +2531,9 @@ export const SpatialMirrorStage = forwardRef<
           {/* Horizontal shoulder / waist / hip tailoring calibration ticks on margins */}
           {(
             [
-              { label: '肩宽', value: profile.shoulderCm, top: '31%' },
-              { label: '腰围', value: profile.waistCm, top: '45%' },
-              { label: '臀围', value: profile.hipCm, top: '56%' },
+              { label: '肩宽', value: profile.shoulderCm, top: '27%' },
+              { label: '腰围', value: profile.waistCm, top: '42%' },
+              { label: '臀围', value: profile.hipCm, top: '52%' },
             ] as const
           ).map((metric) => (
             <div
@@ -2660,110 +2670,131 @@ export const SpatialMirrorStage = forwardRef<
                 : 'bg-[#FAF9F6]/95 border-[#DDDAD2] text-[#3F3E3B]'
             }`}
           >
-            <button
-              type="button"
-              onClick={handleToggleAutoTurn}
-              aria-pressed={autoTurn}
-              title={autoTurn ? '暂停展厅巡航转身' : '开启展厅自动巡航转身'}
-              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
-                autoTurn
-                  ? 'bg-[#A68B5B] text-white'
-                  : isDarkStage
-                    ? 'opacity-85 hover:opacity-100 hover:bg-white/10'
-                    : 'opacity-85 hover:opacity-100 hover:bg-black/5'
-              }`}
-            >
-              {autoTurn ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-              <span>巡航</span>
-            </button>
-            <span className="opacity-25">|</span>
-            <button
-              type="button"
-              onClick={() => handleAnglePreset(-1)}
-              className={`px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
-                hudView.yaw <= -0.75
-                  ? isDarkStage
-                    ? 'bg-white/16 text-white font-medium'
-                    : 'bg-[#18181B] text-white font-medium'
-                  : 'opacity-75 hover:opacity-100'
-              }`}
-            >
-              左侧 -45°
-            </button>
-            {activeTurntableUrls.length >= 5 && (
-              <button
-                type="button"
-                onClick={() => handleAnglePreset(-0.5)}
-                className={`hidden sm:inline-block px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
-                  hudView.yaw > -0.75 && hudView.yaw <= -0.25
-                    ? isDarkStage
-                      ? 'bg-white/16 text-white font-medium'
-                      : 'bg-[#18181B] text-white font-medium'
-                    : 'opacity-75 hover:opacity-100'
-                }`}
-              >
-                -22°
-              </button>
+            {hasMultiAngle ? (
+              <>
+                <button
+                  type="button"
+                  onClick={handleToggleAutoTurn}
+                  aria-pressed={autoTurn}
+                  title={autoTurn ? '暂停展厅巡航转身' : '开启展厅自动巡航转身'}
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
+                    autoTurn
+                      ? 'bg-[#A68B5B] text-white'
+                      : isDarkStage
+                        ? 'opacity-85 hover:opacity-100 hover:bg-white/10'
+                        : 'opacity-85 hover:opacity-100 hover:bg-black/5'
+                  }`}
+                >
+                  {autoTurn ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                  <span>巡航</span>
+                </button>
+                <span className="opacity-25">|</span>
+                <button
+                  type="button"
+                  onClick={() => handleAnglePreset(-1)}
+                  className={`px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
+                    hudView.yaw <= -0.75
+                      ? isDarkStage
+                        ? 'bg-white/16 text-white font-medium'
+                        : 'bg-[#18181B] text-white font-medium'
+                      : 'opacity-75 hover:opacity-100'
+                  }`}
+                >
+                  左侧 -45°
+                </button>
+                {activeTurntableUrls.length >= 5 && (
+                  <button
+                    type="button"
+                    onClick={() => handleAnglePreset(-0.5)}
+                    className={`hidden sm:inline-block px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
+                      hudView.yaw > -0.75 && hudView.yaw <= -0.25
+                        ? isDarkStage
+                          ? 'bg-white/16 text-white font-medium'
+                          : 'bg-[#18181B] text-white font-medium'
+                        : 'opacity-75 hover:opacity-100'
+                    }`}
+                  >
+                    -22°
+                  </button>
+                )}
+                <input
+                  type="range"
+                  min={-100}
+                  max={100}
+                  value={Math.round(hudView.yaw * 100)}
+                  onChange={(e) => handleAngleScrub(Number(e.target.value) / 100)}
+                  onPointerUp={() =>
+                    handleAngleScrub(
+                      settleTurntableYaw(
+                        targetViewRef.current.yaw,
+                        hasMultiAngle,
+                        activeTurntableUrls.length,
+                      ),
+                    )
+                  }
+                  aria-label="拖动旋转人物角度"
+                  className="w-20 sm:w-32 accent-[#A68B5B] h-1 cursor-ew-resize"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleAnglePreset(0)}
+                  className={`px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
+                    Math.abs(hudView.yaw) < 0.25
+                      ? isDarkStage
+                        ? 'bg-white/16 text-white font-medium'
+                        : 'bg-[#18181B] text-white font-medium'
+                      : 'opacity-75 hover:opacity-100'
+                  }`}
+                >
+                  正面
+                </button>
+                {activeTurntableUrls.length >= 5 && (
+                  <button
+                    type="button"
+                    onClick={() => handleAnglePreset(0.5)}
+                    className={`px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
+                      hudView.yaw >= 0.25 && hudView.yaw < 0.75
+                        ? isDarkStage
+                          ? 'bg-white/16 text-white font-medium'
+                          : 'bg-[#18181B] text-white font-medium'
+                        : 'opacity-75 hover:opacity-100'
+                    }`}
+                  >
+                    +32°
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleAnglePreset(1)}
+                  className={`px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
+                    hudView.yaw >= 0.75
+                      ? isDarkStage
+                        ? 'bg-white/16 text-white font-medium'
+                        : 'bg-[#18181B] text-white font-medium'
+                      : 'opacity-75 hover:opacity-100'
+                  }`}
+                >
+                  {activeTurntableUrls.length >= 5 ? '后侧 +60°' : '右侧 +45°'}
+                </button>
+              </>
+            ) : (
+              <div className="flex items-center gap-2 whitespace-nowrap">
+                <span className="opacity-75">当前为单视角正面实拍（拖动可调光影）</span>
+                {onSwitchTo3D && (
+                  <button
+                    type="button"
+                    onClick={onSwitchTo3D}
+                    className={`px-2 py-0.5 rounded font-medium transition-colors cursor-pointer ${
+                      isDarkStage
+                        ? 'bg-white/16 text-white hover:bg-white/24'
+                        : 'bg-[#18181B] text-white hover:bg-[#2F2E2C]'
+                    }`}
+                  >
+                    切 3D 真人台 360° 旋转
+                  </button>
+                )}
+              </div>
             )}
-            <input
-              type="range"
-              min={-100}
-              max={100}
-              value={Math.round(hudView.yaw * 100)}
-              onChange={(e) => handleAngleScrub(Number(e.target.value) / 100)}
-              onPointerUp={() =>
-                handleAngleScrub(
-                  settleTurntableYaw(
-                    targetViewRef.current.yaw,
-                    hasMultiAngle,
-                    activeTurntableUrls.length,
-                  ),
-                )
-              }
-              aria-label="拖动旋转人物角度"
-              className="w-20 sm:w-32 accent-[#A68B5B] h-1 cursor-ew-resize"
-            />
-            <button
-              type="button"
-              onClick={() => handleAnglePreset(0)}
-              className={`px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
-                Math.abs(hudView.yaw) < 0.25
-                  ? isDarkStage
-                    ? 'bg-white/16 text-white font-medium'
-                    : 'bg-[#18181B] text-white font-medium'
-                  : 'opacity-75 hover:opacity-100'
-              }`}
-            >
-              正面
-            </button>
-            {activeTurntableUrls.length >= 5 && (
-              <button
-                type="button"
-                onClick={() => handleAnglePreset(0.5)}
-                className={`px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
-                  hudView.yaw >= 0.25 && hudView.yaw < 0.75
-                    ? isDarkStage
-                      ? 'bg-white/16 text-white font-medium'
-                      : 'bg-[#18181B] text-white font-medium'
-                    : 'opacity-75 hover:opacity-100'
-                }`}
-              >
-                +32°
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => handleAnglePreset(1)}
-              className={`px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
-                hudView.yaw >= 0.75
-                  ? isDarkStage
-                    ? 'bg-white/16 text-white font-medium'
-                    : 'bg-[#18181B] text-white font-medium'
-                  : 'opacity-75 hover:opacity-100'
-              }`}
-            >
-              {activeTurntableUrls.length >= 5 ? '后侧 +60°' : '右侧 +45°'}
-            </button>
             <span className="opacity-25">|</span>
             <button
               type="button"
