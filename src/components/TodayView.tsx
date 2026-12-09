@@ -13,9 +13,21 @@ import {
   Sparkles,
   Sun,
   Thermometer,
+  TrendingDown,
+  TrendingUp,
   Wind,
   X,
 } from 'lucide-react';
+import {
+  Area,
+  CartesianGrid,
+  ComposedChart,
+  Line,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import type {
   AccountDemoMode,
   Garment,
@@ -78,6 +90,294 @@ interface TodayViewProps {
 const WEATHER_ORDER: WeatherPresetId[] = ['chilly', 'temp-swing', 'mild', 'warm', 'rainy'];
 const OCCASION_ORDER: OccasionId[] = ['commute', 'meeting', 'casual', 'date', 'neo-chinese'];
 
+interface ForecastDayPoint {
+  dayKey: string;
+  shortLabel: string;
+  axisLabel: string;
+  dateLabel: string;
+  weekdayLabel: string;
+  highC: number;
+  lowC: number;
+  swingC: number;
+  rainPct: number;
+  presetId: WeatherPresetId;
+  conditionLabel: string;
+  trendNote: string;
+  stylingDirective: string;
+  keyPieceName: string | null;
+  deltaHigh: number;
+}
+
+const FORECAST_BLUEPRINTS: Record<
+  WeatherPresetId,
+  Array<{
+    highC: number;
+    lowC: number;
+    rainPct: number;
+    presetId: WeatherPresetId;
+    conditionLabel: string;
+    stylingDirective: string;
+  }>
+> = {
+  'temp-swing': [
+    {
+      highC: 22,
+      lowC: 10,
+      rainPct: 10,
+      presetId: 'temp-swing',
+      conditionLabel: '晴朗大温差',
+      stylingDirective: '洋葱式可脱卸外套 + 质感内搭，兼顾早晚防风与午后轻盈',
+    },
+    {
+      highC: 18,
+      lowC: 9,
+      rainPct: 25,
+      presetId: 'chilly',
+      conditionLabel: '多云转凉',
+      stylingDirective: '冷空气前锋南下，建议提前备好精纺大衣与保暖羊绒针织',
+    },
+    {
+      highC: 15,
+      lowC: 8,
+      rainPct: 68,
+      presetId: 'rainy',
+      conditionLabel: '阵雨湿冷',
+      stylingDirective: '防风防泼水长风衣 + 小牛皮短靴，避开浅色拖地裙摆',
+    },
+    {
+      highC: 21,
+      lowC: 13,
+      rainPct: 15,
+      presetId: 'mild',
+      conditionLabel: '雨后回暖',
+      stylingDirective: '气温回升趋稳，收腰西装或重磅真丝单穿即可保持利落气场',
+    },
+  ],
+  chilly: [
+    {
+      highC: 15,
+      lowC: 8,
+      rainPct: 18,
+      presetId: 'chilly',
+      conditionLabel: '晴冷微风',
+      stylingDirective: '双排扣羊毛大衣叠穿高领针织，确保核心保暖（CLO ≥ 1.1）',
+    },
+    {
+      highC: 13,
+      lowC: 6,
+      rainPct: 20,
+      presetId: 'chilly',
+      conditionLabel: '持续偏冷',
+      stylingDirective: '早晚接近 6°C，建议锁定厚呢外套、长裤与包踝短靴',
+    },
+    {
+      highC: 17,
+      lowC: 8,
+      rainPct: 12,
+      presetId: 'temp-swing',
+      conditionLabel: '午后缓升',
+      stylingDirective: '温差扩大至 9°C，可换轻盈西装或短皮衣配针织灵活调节',
+    },
+    {
+      highC: 20,
+      lowC: 12,
+      rainPct: 10,
+      presetId: 'mild',
+      conditionLabel: '晴暖回升',
+      stylingDirective: '显著回暖，减掉厚大衣改为西装单层或新中式丝绒马甲叠搭',
+    },
+  ],
+  mild: [
+    {
+      highC: 24,
+      lowC: 18,
+      rainPct: 12,
+      presetId: 'mild',
+      conditionLabel: '和煦微风',
+      stylingDirective: '全年最友好体感，单穿真丝/精纺衬衫或轻薄西装即可出彩',
+    },
+    {
+      highC: 26,
+      lowC: 19,
+      rainPct: 10,
+      presetId: 'warm',
+      conditionLabel: '晴暖升温',
+      stylingDirective: '午后略燥，优先透气府绸、重磅桑蚕丝斜裁裙或垂坠阔腿裤',
+    },
+    {
+      highC: 22,
+      lowC: 12,
+      rainPct: 22,
+      presetId: 'temp-swing',
+      conditionLabel: '晴转大温差',
+      stylingDirective: '晚间降温明显，出门随手带一件轻薄风衣或西装应对归途微凉',
+    },
+    {
+      highC: 17,
+      lowC: 11,
+      rainPct: 62,
+      presetId: 'rainy',
+      conditionLabel: '零星微雨',
+      stylingDirective: '备好防泼水外搭与皮质乐福/短靴，深色下装更耐雨天通勤',
+    },
+  ],
+  warm: [
+    {
+      highC: 31,
+      lowC: 25,
+      rainPct: 15,
+      presetId: 'warm',
+      conditionLabel: '晴热少风',
+      stylingDirective: '零厚重外搭，优选高透气桑蚕丝、凉感府绸与露踝乐福鞋',
+    },
+    {
+      highC: 32,
+      lowC: 26,
+      rainPct: 20,
+      presetId: 'warm',
+      conditionLabel: '高温延续',
+      stylingDirective: '浅米/月白高明度减热配色，防晒轻薄长袖衬衫替代厚外套',
+    },
+    {
+      highC: 27,
+      lowC: 21,
+      rainPct: 55,
+      presetId: 'rainy',
+      conditionLabel: '午后雷阵雨',
+      stylingDirective: '备折叠伞与耐湿鞋履，推荐利落九分裤或中长裙避开积水',
+    },
+    {
+      highC: 23,
+      lowC: 17,
+      rainPct: 14,
+      presetId: 'mild',
+      conditionLabel: '雨后转舒爽',
+      stylingDirective: '暑气消退，可回归结构感西装或真丝百褶裙轻叠穿层次',
+    },
+  ],
+  rainy: [
+    {
+      highC: 18,
+      lowC: 12,
+      rainPct: 75,
+      presetId: 'rainy',
+      conditionLabel: '绵密微雨',
+      stylingDirective: '防泼水长风衣 + 小牛皮短靴为主力，避免浅色长裙摆沾湿',
+    },
+    {
+      highC: 16,
+      lowC: 10,
+      rainPct: 58,
+      presetId: 'rainy',
+      conditionLabel: '阴有小雨',
+      stylingDirective: '湿冷体感放大，建议内搭高领羊绒针织并提前烘干待洗衣物',
+    },
+    {
+      highC: 20,
+      lowC: 10,
+      rainPct: 18,
+      presetId: 'temp-swing',
+      conditionLabel: '雨霁转晴',
+      stylingDirective: '放晴但早晚温差拉大，适合大衣/皮衣配轻盈内搭随时脱卸',
+    },
+    {
+      highC: 23,
+      lowC: 15,
+      rainPct: 8,
+      presetId: 'mild',
+      conditionLabel: '朗晴舒适',
+      stylingDirective: '高光晴日回归，唤醒浅色针织与真丝裙装展现织物垂坠光泽',
+    },
+  ],
+};
+
+function buildThreeDayForecast(
+  todayDate: string,
+  activeWeather: WeatherPresetId,
+  wardrobe: Garment[],
+): ForecastDayPoint[] {
+  const [y, m, d] = todayDate.split('-').map(Number);
+  const baseDate = new Date(y || 2026, (m || 12) - 1, d || 9);
+  const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  const shortLabels = ['今日', '明日', '后日', '大后天'];
+
+  const available = wardrobe.map(normalizeGarment).filter((g) => g.status === 'available');
+  const pickKeyPiece = (presetId: WeatherPresetId): string | null => {
+    if (available.length === 0) return null;
+    if (presetId === 'rainy') {
+      const wet =
+        available.find((g) => g.waterResistant && g.category === 'outerwear') ??
+        available.find((g) => g.waterResistant) ??
+        available.find((g) => g.category === 'outerwear');
+      return wet?.name ?? available[0].name;
+    }
+    if (presetId === 'chilly') {
+      const warm = [...available]
+        .filter((g) => g.category === 'outerwear')
+        .sort((a, b) => (b.warmthLevel ?? 3) - (a.warmthLevel ?? 3))[0];
+      return warm?.name ?? available[0].name;
+    }
+    if (presetId === 'temp-swing') {
+      const layer =
+        available.find((g) => g.silhouette === 'blazer' || g.silhouette === 'coat' || g.silhouette === 'jacket') ??
+        available.find((g) => g.category === 'outerwear');
+      return layer?.name ?? available[0].name;
+    }
+    if (presetId === 'warm') {
+      const airy = available.find(
+        (g) => g.fabric === 'silk' || g.fabric === 'cotton' || g.category === 'dress',
+      );
+      return airy?.name ?? available[0].name;
+    }
+    const balanced = available.find(
+      (g) => g.silhouette === 'blazer' || g.fabric === 'silk' || g.category === 'top',
+    );
+    return balanced?.name ?? available[0].name;
+  };
+
+  const blueprint = FORECAST_BLUEPRINTS[activeWeather];
+  const todayHigh = blueprint[0].highC;
+
+  return blueprint.map((step, idx) => {
+    const dt = new Date(baseDate);
+    dt.setDate(baseDate.getDate() + idx);
+    const dateLabel = `${dt.getMonth() + 1}/${dt.getDate()}`;
+    const weekdayLabel = weekdays[dt.getDay()];
+    const swingC = step.highC - step.lowC;
+    const deltaHigh = step.highC - todayHigh;
+    const trendNote =
+      idx === 0
+        ? `当前基准 · 温差 ${swingC}°C`
+        : step.rainPct >= 50
+          ? `降雨概率 ${step.rainPct}%`
+          : deltaHigh <= -3
+            ? `较今日降温 ${Math.abs(deltaHigh)}°C`
+            : deltaHigh >= 3
+              ? `较今日回暖 +${deltaHigh}°C`
+              : swingC >= 9
+                ? `昼夜温差 ${swingC}°C`
+                : '气温平稳过渡';
+
+    return {
+      dayKey: `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`,
+      shortLabel: shortLabels[idx],
+      axisLabel: `${shortLabels[idx]} ${dateLabel}`,
+      dateLabel,
+      weekdayLabel,
+      highC: step.highC,
+      lowC: step.lowC,
+      swingC,
+      rainPct: step.rainPct,
+      presetId: step.presetId,
+      conditionLabel: step.conditionLabel,
+      trendNote,
+      stylingDirective: step.stylingDirective,
+      keyPieceName: pickKeyPiece(step.presetId),
+      deltaHigh,
+    };
+  });
+}
+
 function WeatherIcon({ id }: { id: WeatherPresetId }) {
   switch (id) {
     case 'chilly':
@@ -126,6 +426,34 @@ export function TodayView({
     currentId: string;
   } | null>(null);
   const [editingTodayLog, setEditingTodayLog] = useState(false);
+  const [showForecastPanel, setShowForecastPanel] = useState(true);
+
+  const forecastSeries = useMemo(
+    () => buildThreeDayForecast(todayDate, weather, wardrobe),
+    [todayDate, weather, wardrobe],
+  );
+  const upcomingThreeDays = useMemo(() => forecastSeries.slice(1), [forecastSeries]);
+  const forecastTempBounds = useMemo(() => {
+    const lows = forecastSeries.map((p) => p.lowC);
+    const highs = forecastSeries.map((p) => p.highC);
+    return [Math.max(0, Math.min(...lows) - 3), Math.max(...highs) + 3] as [number, number];
+  }, [forecastSeries]);
+  const forecastHeadline = useMemo(() => {
+    const future = forecastSeries.slice(1);
+    const rainDay = future.find((d) => d.rainPct >= 50);
+    const minDelta = Math.min(...future.map((d) => d.deltaHigh));
+    const maxDelta = Math.max(...future.map((d) => d.deltaHigh));
+    if (rainDay) {
+      return `${rainDay.shortLabel}（${rainDay.dateLabel}）降雨概率 ${rainDay.rainPct}%，建议提前预留防泼水外套与皮靴`;
+    }
+    if (minDelta <= -4) {
+      return `未来 3 天最高降温 ${Math.abs(minDelta)}°C，建议提前检查大衣与保暖针织的洁净状态`;
+    }
+    if (maxDelta >= 4) {
+      return `未来 3 天逐步回暖 +${maxDelta}°C，可准备轻盈西装与真丝/府绸过渡单品`;
+    }
+    return '未来 3 天昼夜温差起伏明显，优先可脱卸叠穿结构保持全天体面';
+  }, [forecastSeries]);
 
   const engineResult = useMemo(
     () =>
@@ -440,6 +768,221 @@ export function TodayView({
             </div>
           </div>
 
+          {/* 3-Day Temperature Trend Line Chart (Recharts) & Styling Forecast */}
+          <div
+            className="pt-4 border-t border-[#EAE7DF] space-y-3"
+            data-testid="three-day-forecast-panel"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
+                <span className="text-xs font-semibold text-[#161618] whitespace-nowrap">
+                  未来 3 天气温趋势与穿搭预测
+                </span>
+                <span className="text-[11px] text-[#7A633C] truncate">
+                  {forecastHeadline}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowForecastPanel((v) => !v)}
+                aria-expanded={showForecastPanel}
+                className="inline-flex items-center gap-1 text-xs font-medium text-[#5E5C56] hover:text-[#161618] whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <span>{showForecastPanel ? '收起趋势图' : '展开趋势图'}</span>
+                {showForecastPanel ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
+
+            {showForecastPanel && (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch pt-1">
+                {/* Left: Recharts Temperature Line Chart */}
+                <div className="lg:col-span-7 rounded-lg bg-white border border-[#E6E3DB] p-4 flex flex-col justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6E6C66]">
+                    <div className="flex items-center gap-4">
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-3 h-0.5 bg-[#8A6D3B] inline-block" />
+                        <span>日间最高温 (°C)</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="w-3 h-0.5 bg-[#3E4C59] inline-block border-t border-dashed border-[#3E4C59]" />
+                        <span>早晚最低温 (°C)</span>
+                      </span>
+                    </div>
+                    <span className="font-mono-num text-[#7A7770]">
+                      基准：{WEATHER_PRESETS[weather].label} {WEATHER_PRESETS[weather].tempRange}
+                    </span>
+                  </div>
+
+                  <div
+                    className="w-full h-[188px] min-w-0"
+                    data-testid="temperature-trend-chart"
+                  >
+                    <ResponsiveContainer width="100%" height={188}>
+                      <ComposedChart
+                        data={forecastSeries}
+                        margin={{ top: 12, right: 16, left: -16, bottom: 2 }}
+                      >
+                        <defs>
+                          <linearGradient id="yixuHighTempFill" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="5%" stopColor="#8A6D3B" stopOpacity={0.22} />
+                            <stop offset="95%" stopColor="#8A6D3B" stopOpacity={0.01} />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid
+                          stroke="#ECE9E1"
+                          strokeDasharray="3 3"
+                          vertical={false}
+                        />
+                        <XAxis
+                          dataKey="axisLabel"
+                          tick={{ fill: '#5E5C56', fontSize: 11 }}
+                          axisLine={{ stroke: '#E3E0D8' }}
+                          tickLine={false}
+                        />
+                        <YAxis
+                          domain={forecastTempBounds}
+                          tick={{ fill: '#7A7770', fontSize: 11 }}
+                          axisLine={false}
+                          tickLine={false}
+                          tickFormatter={(v: number) => `${v}°`}
+                        />
+                        <Tooltip
+                          cursor={{ stroke: '#C6B38E', strokeDasharray: '3 3' }}
+                          content={({ active, payload }) => {
+                            if (!active || !payload || payload.length === 0) return null;
+                            const pt = payload[0]?.payload as ForecastDayPoint | undefined;
+                            if (!pt) return null;
+                            return (
+                              <div className="rounded-lg bg-[#FAF9F6] border border-[#D8D3C6] shadow-md px-3.5 py-2.5 text-xs space-y-1 max-w-[230px]">
+                                <div className="flex items-center justify-between gap-3">
+                                  <span className="font-semibold text-[#161618]">
+                                    {pt.shortLabel} · {pt.dateLabel} ({pt.weekdayLabel})
+                                  </span>
+                                  <span className="text-[#7A633C] font-medium">
+                                    {pt.conditionLabel}
+                                  </span>
+                                </div>
+                                <p className="font-mono-num text-[#161618]">
+                                  最高 {pt.highC}°C / 最低 {pt.lowC}°C · 温差 {pt.swingC}°C
+                                </p>
+                                <p className="text-[11px] text-[#5E5C56] leading-relaxed">
+                                  {pt.stylingDirective}
+                                </p>
+                              </div>
+                            );
+                          }}
+                        />
+                        <Area
+                          type="monotone"
+                          dataKey="highC"
+                          stroke="none"
+                          fill="url(#yixuHighTempFill)"
+                          isAnimationActive={false}
+                        />
+                        <Line
+                          type="monotone"
+                          dataKey="highC"
+                          name="最高温"
+                          stroke="#8A6D3B"
+                          strokeWidth={2.5}
+                          dot={{ r: 4, fill: '#FAF9F6', stroke: '#8A6D3B', strokeWidth: 2 }}
+                          activeDot={{ r: 5.5, fill: '#8A6D3B', stroke: '#FAF9F6', strokeWidth: 2 }}
+                          isAnimationActive={false}
+                        />
+                        <Line
+                          type="monotone"
+                          dataKey="lowC"
+                          name="最低温"
+                          stroke="#3E4C59"
+                          strokeWidth={2}
+                          strokeDasharray="5 4"
+                          dot={{ r: 3.5, fill: '#FAF9F6', stroke: '#3E4C59', strokeWidth: 2 }}
+                          activeDot={{ r: 5, fill: '#3E4C59', stroke: '#FAF9F6', strokeWidth: 2 }}
+                          isAnimationActive={false}
+                        />
+                      </ComposedChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+
+                {/* Right: 3-Day Closet-Grounded Styling Forecast Rows */}
+                <div className="lg:col-span-5 rounded-lg bg-white border border-[#E6E3DB] px-4 py-2 divide-y divide-[#EFECE4] flex flex-col justify-between">
+                  {upcomingThreeDays.map((day) => {
+                    const isCooling = day.deltaHigh <= -2;
+                    const isWarming = day.deltaHigh >= 2;
+                    return (
+                      <div
+                        key={day.dayKey}
+                        data-testid={`forecast-day-${day.shortLabel}`}
+                        className="py-2.5 flex items-start justify-between gap-3"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                            <span className="font-semibold text-[#161618]">
+                              {day.shortLabel} {day.dateLabel}
+                            </span>
+                            <span className="text-[#7A7770]">{day.weekdayLabel}</span>
+                            <span className="font-mono-num font-medium text-[#161618]">
+                              {day.lowC}°–{day.highC}°C
+                            </span>
+                            <span
+                              className={`inline-flex items-center gap-0.5 text-[11px] font-medium ${
+                                day.rainPct >= 50
+                                  ? 'text-[#3B556E]'
+                                  : isCooling
+                                    ? 'text-[#3E4C59]'
+                                    : isWarming
+                                      ? 'text-[#8A6D3B]'
+                                      : 'text-[#6E6C66]'
+                              }`}
+                            >
+                              {isCooling && <TrendingDown className="w-3 h-3" />}
+                              {isWarming && <TrendingUp className="w-3 h-3" />}
+                              <span>{day.trendNote}</span>
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[#5E5C56] leading-relaxed">
+                            {day.stylingDirective}
+                          </p>
+                          {day.keyPieceName && (
+                            <p className="text-[11px] text-[#7A633C] truncate">
+                              衣橱优先单品：{day.keyPieceName}
+                            </p>
+                          )}
+                        </div>
+
+                        {(() => {
+                          const isMatched = day.presetId === weather;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onWeatherChange(day.presetId);
+                                setCardOutfitOverrides({});
+                              }}
+                              aria-pressed={isMatched}
+                              className={`px-2.5 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer self-center ${
+                                isMatched
+                                  ? 'border-[#C6B38E] bg-[#FAF6EC] text-[#6B542E]'
+                                  : 'border-[#DFDCD4] text-[#4A4945] hover:border-[#18181B] hover:text-[#161618]'
+                              }`}
+                            >
+                              {isMatched ? '已同步' : '预演此日'}
+                            </button>
+                          );
+                        })()}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* Bottom Constraint & Huashang Status Strip */}
           <div className="pt-3 border-t border-[#EAE7DF] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
             <p className="text-[#5E5C56]">
@@ -536,7 +1079,7 @@ export function TodayView({
             </p>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">
             {engineResult.recommendations.map((rec) => {
               const activeOutfit = cardOutfitOverrides[rec.id] ?? rec.outfit;
               const activeGarments = resolveWornGarments(activeOutfit, wardrobe).list;
@@ -566,7 +1109,7 @@ export function TodayView({
               return (
                 <article
                   key={rec.id}
-                  className="rounded-xl bg-white border border-[#E3E0D8] overflow-hidden flex flex-col transition-shadow hover:shadow-sm"
+                  className="h-full rounded-xl bg-white border border-[#E3E0D8] overflow-hidden flex flex-col transition-all hover:-translate-y-0.5 hover:shadow-sm"
                 >
                   {/* Card Header */}
                   <div className="px-5 pt-5 pb-3 border-b border-[#EFECE4]">
@@ -627,7 +1170,7 @@ export function TodayView({
                           }
                           aria-expanded={isTarget}
                           aria-label={`替换 ${item.name}`}
-                          className={`group text-left rounded-lg overflow-hidden bg-white border transition-all cursor-pointer ${
+                          className={`group text-left rounded-lg overflow-hidden bg-white border transition-all cursor-pointer hover:-translate-y-0.5 hover:shadow-xs ${
                             spanWide ? 'col-span-2 flex items-center gap-3 p-2' : ''
                           } ${
                             isTarget

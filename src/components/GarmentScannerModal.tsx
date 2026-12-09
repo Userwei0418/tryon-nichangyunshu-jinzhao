@@ -344,7 +344,7 @@ export function GarmentScannerModal({
               录入新衣到我的衣橱
             </h2>
             <p className="text-xs text-[#686660] mt-0.5">
-              支持 3 字段极速建档、单件实拍净底，以及全身穿搭照一键智能拆出多件批量入柜
+              支持 3 字段极速建档、单件实拍净底，以及全身照 AI 逐件识别与缩略图预览确认批量入柜
             </p>
           </div>
           <button

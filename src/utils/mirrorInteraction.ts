@@ -94,16 +94,17 @@ export function resolveTurntableSample(
   const dir = delta >= 0 ? 1 : -1;
   const adjacent = clampNumber(nearest + dir, 0, frameCount - 1);
 
-  // Only allow brief depth-advected handoff when actively turning AND right near the 0.5 midpoint
-  const motionGate = clampNumber((Math.abs(angularSpeed) - 0.08) / 0.45, 0, 1);
+  // Smoothly activate brief crossfade right across adjacent frame seams during active rotation
+  // while keeping frame anchors and stationary views 100% crisp with zero ghosting.
+  const motionGate = clampNumber((Math.abs(angularSpeed) - 0.04) / 0.28, 0, 1);
   const distToSeam = 0.5 - Math.abs(delta); // 0 at exact midpoint, 0.5 at frame anchor
   let handoffMix = 0;
 
-  if (motionGate > 0 && adjacent !== nearest && distToSeam < 0.22) {
-    const raw = (0.22 - distToSeam) / 0.22; // 0..1 approaching seam
+  if (motionGate > 0 && adjacent !== nearest && distToSeam < 0.24) {
+    const raw = (0.24 - distToSeam) / 0.24; // 0..1 approaching seam
     const smooth = raw * raw * (3 - 2 * raw);
-    // Max 0.48 at the exact midpoint during motion -> flips seamlessly across nearest without lingering ghost
-    handoffMix = Number((smooth * 0.48 * motionGate).toFixed(4));
+    // Max 0.46 at exact midpoint during active turn -> silky seam crossing without lingering ghost
+    handoffMix = Number((smooth * 0.46 * motionGate).toFixed(4));
   }
 
   return {
@@ -349,3 +350,118 @@ export function computeAutoTurnYaw(elapsedSec: number): number {
   const shaped = (s - 0.14 * Math.sin(elapsedSec * 1.86)) / 1.14;
   return Number(clampNumber(shaped * 0.96, -0.96, 0.96).toFixed(4));
 }
+
+export type Mat3Elements = [
+  number, number, number,
+  number, number, number,
+  number, number, number,
+];
+
+/**
+ * Computes an exact, collinearity-preserving 3x3 inverse projective homography matrix
+ * (column-major for Three.js Matrix3 / GLSL mat3) mapping screen-centered UV coordinates
+ * onto a rigid planar billboard rotated by (yawRad, pitchRad) at virtual camera focal
+ * length `focal` and depth plane offset `depthShift`.
+ *
+ * Mathematical guarantees:
+ * - At yawRad = 0, pitchRad = 0: returns exact identity matrix.
+ * - Preserves all straight lines (projective invariance) -> ZERO facial/garment rubber-sheet warping.
+ * - Denominator is strictly bounded > 0.65 for portrait focal lengths -> never inverts or explodes.
+ */
+export function computePerspectiveHomography3x3(
+  yawRad: number,
+  pitchRad: number,
+  focal = 3.8,
+  parallaxX = 0,
+  parallaxY = 0,
+): Mat3Elements {
+  const cy = Math.cos(yawRad);
+  const sy = Math.sin(yawRad);
+  const cp = Math.cos(pitchRad);
+  const sp = Math.sin(pitchRad);
+  const f = Math.max(1.8, focal);
+
+  // Inverse perspective projection of a tilted plane z = x' * sin(yaw) + y' * sin(pitch)
+  // For screen ray (u, v, f), intersecting plane with normal n = (sy * cp, sp, cy * cp):
+  //   plane-u = (u * cy + px) / w
+  //   plane-v = (v * cp + py) / w
+  //   w       = 1.0 - (u * sy + v * sp) / f
+  // Normalized so center (0, 0) maps cleanly with scale = 1.0 and zero aspect crush.
+  const invF = 1 / f;
+
+  // Mild compensatory reciprocal scale (1 / cos) keeps figure silhouette width consistent
+  // while providing genuine projective foreshortening across the plane.
+  const scaleX = 1 / Math.max(0.86, cy);
+  const scaleY = 1 / Math.max(0.90, cp);
+
+  const projX = -sy * invF || 0;
+  const projY = -sp * invF || 0;
+
+  // Column-major 3x3 for GLSL `mat3 * vec3(centeredUv, 1.0)`
+  return [
+    // Col 0 (multiplies x)
+    scaleX,
+    0,
+    projX,
+    // Col 1 (multiplies y)
+    0,
+    scaleY,
+    projY,
+    // Col 2 (multiplies 1)
+    parallaxX || 0,
+    parallaxY || 0,
+    1,
+  ];
+}
+
+export type LightingMoodWeights = [number, number, number, number];
+
+export function moodIndexFromId(
+  mood: 'daylight' | 'golden' | 'runway-dark' | 'tokyo-night',
+): number {
+  if (mood === 'daylight') return 0;
+  if (mood === 'golden') return 1;
+  if (mood === 'runway-dark') return 2;
+  return 3;
+}
+
+/**
+ * Smoothly interpolates the 4-channel lightingMood weight vector toward the target mood
+ * using frame-rate-independent exponential damping so lighting gradients, bokeh, and
+ * garment relighting glide seamlessly instead of snapping.
+ */
+export function stepLightingMoodWeights(
+  current: LightingMoodWeights,
+  targetIndex: number,
+  dt: number,
+  instant = false,
+): { weights: LightingMoodWeights; settled: boolean } {
+  const target: LightingMoodWeights = [
+    targetIndex === 0 ? 1 : 0,
+    targetIndex === 1 ? 1 : 0,
+    targetIndex === 2 ? 1 : 0,
+    targetIndex === 3 ? 1 : 0,
+  ];
+  if (instant) {
+    return { weights: target, settled: true };
+  }
+  const alpha = 1 - Math.exp(-6.8 * Math.max(0.001, dt));
+  const next: LightingMoodWeights = [0, 0, 0, 0];
+  let maxErr = 0;
+  let sum = 0;
+  for (let i = 0; i < 4; i++) {
+    const v = current[i] + (target[i] - current[i]) * alpha;
+    next[i] = v;
+    sum += v;
+    maxErr = Math.max(maxErr, Math.abs(target[i] - v));
+  }
+  if (maxErr < 0.004) {
+    return { weights: target, settled: true };
+  }
+  const norm = sum > 1e-5 ? 1 / sum : 1;
+  return {
+    weights: [next[0] * norm, next[1] * norm, next[2] * norm, next[3] * norm],
+    settled: false,
+  };
+}
+

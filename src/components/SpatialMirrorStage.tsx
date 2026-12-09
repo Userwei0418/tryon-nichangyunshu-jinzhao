@@ -42,16 +42,63 @@ import {
   applyDragGesture,
   applyWheelZoom,
   computeAutoTurnYaw,
+  computePerspectiveHomography3x3,
   computeTurntableWeights,
   INITIAL_MIRROR_VIEW,
   isMirrorViewModified,
+  moodIndexFromId,
   resolveTurntableSample,
   settleTurntableYaw,
+  stepLightingMoodWeights,
   stepMomentum,
+  type LightingMoodWeights,
   type MirrorInteractMode,
   type MirrorVelocity,
   type MirrorViewState,
 } from '../utils/mirrorInteraction';
+import { extractMatteFromImage } from '../utils/studioMatting';
+
+// Precomputed neural-matted RGBA studio cutouts (pixel-accurate hair & garment edges,
+// zero room/furniture bleed, normalized foot placement on permanent travertine plinth).
+const CUTOUT_MODULES = import.meta.glob('../assets/images/cutouts/*.webp', {
+  eager: true,
+  import: 'default',
+}) as Record<string, string>;
+
+const CUTOUT_BY_BASENAME = new Map<string, string>(
+  Object.entries(CUTOUT_MODULES).map(([filePath, resolvedUrl]) => {
+    const file = filePath.split('/').pop() ?? '';
+    return [file.replace(/\.webp$/i, ''), resolvedUrl];
+  }),
+);
+
+function resolveMirrorCutoutUrl(originalUrl: string): {
+  url: string;
+  hasNativeAlpha: boolean;
+} {
+  const clean = originalUrl.split('?')[0].split('#')[0];
+  const filename = clean.split('/').pop() ?? '';
+  const stripped = filename
+    .replace(/-[A-Za-z0-9_-]{6,16}\.(jpe?g|png|webp)$/i, '')
+    .replace(/\.(jpe?g|png|webp)$/i, '');
+
+  const direct = CUTOUT_BY_BASENAME.get(stripped);
+  if (direct) return { url: direct, hasNativeAlpha: true };
+
+  // Fallback prefix match for any custom asset bundler hash formats
+  for (const [base, cutoutUrl] of CUTOUT_BY_BASENAME.entries()) {
+    if (filename.startsWith(base)) {
+      return { url: cutoutUrl, hasNativeAlpha: true };
+    }
+  }
+  return { url: originalUrl, hasNativeAlpha: false };
+}
+
+interface CachedMirrorAsset {
+  tex: THREE.Texture;
+  maskTex: THREE.DataTexture | null;
+  hasNativeAlpha: boolean;
+}
 
 export interface SpatialMirrorHandle {
   captureSnapshot: () => string | null;
@@ -77,15 +124,13 @@ const VERTEX_SHADER = `
 `;
 
 /**
- * Real-Time 2.5D/3D Photorealistic Spatial Mirror Shader:
- * - Multi-angle photographic turntable blending (-45 deg left <-> 0 deg front <-> +60 deg right-rear)
- *   with opposing depth-advected parallax flow so dragging feels fluid and volumetric
- * - Free drag-to-move panning (uPan) & continuous scroll-wheel zoom (0.88x..3.2x)
- * - Per-pixel Sobel surface-normal reconstruction + cylindrical body normals for true
- *   real-time Blinn-Phong specular & fabric micro-relief relighting driven by draggable key light (uLightPos)
- * - Leica micro-clarity unsharp enhancement on foreground garments
- * - Chromatic-locked, edge-sharp custom scanned garment & swatch transfer (zero bleed to skin/skirt)
- * - 4 studio lighting rigs + true in-shader 2.4x optical fabric macro loupe + before/after split divider
+ * Real-Time 2.5D Photorealistic Spatial Mirror Shader (Projective Perspective + Optical DoF Edition):
+ * - True collinearity-preserving 3x3 projective homography matrices (uFgPerspMat, uMidPerspMat, uFarPerspMat)
+ *   providing genuine 3-plane 2.5D depth parallax with ZERO facial or garment rubber-sheet warping
+ * - Smooth 4-channel uMoodWeights interpolation for continuous real-time lightingMood atmosphere,
+ *   f/1.8 shallow depth-of-field studio bokeh, architectural light gradients, and garment relighting
+ * - Neural-matted RGBA foreground subject grounded on a focal-plane round travertine plinth with
+ *   real-time silhouette-projected shoe contact shadows + 2.4x optical fabric loupe + split comparison
  */
 const FRAGMENT_SHADER = `
   precision highp float;
@@ -93,10 +138,17 @@ const FRAGMENT_SHADER = `
   varying vec2 vUv;
 
   uniform sampler2D uTexCurr;
+  uniform sampler2D uMaskCurr;
   uniform sampler2D uTexAdj;
+  uniform sampler2D uMaskAdj;
+  uniform sampler2D uTexFadeFrom;
+  uniform sampler2D uMaskFadeFrom;
   uniform sampler2D uTexPrev;
+  uniform sampler2D uMaskPrev;
   uniform sampler2D uSwatchTex;
   uniform sampler2D uSwatchTex2;
+  uniform float uUseNativeAlpha;
+  uniform float uUseNativeAlphaPrev;
   uniform float uHasAngles;
   uniform float uHasSwatch;
   uniform float uHasSwatch2;
@@ -104,21 +156,27 @@ const FRAGMENT_SHADER = `
   uniform vec2 uResolution;
   uniform float uImageAspect;
 
-  // Interactive camera / figure manipulation & silky 5-angle optical-flow handoff
+  // True 3x3 projective homography matrices for 3-plane 2.5D spatial parallax (zero nonlinear distortion!)
+  uniform mat3 uFgPerspMat;    // Foreground subject plane (gentle <= 4.2 deg projective foreshortening)
+  uniform mat3 uMidPerspMat;   // Mid-depth defocused architectural gallery wall & window recess
+  uniform mat3 uFarPerspMat;   // Far-depth optical f/1.8 bokeh light orbs & atmospheric skylight
+
+  // Interactive camera / figure framing & silky multi-angle transitions
   uniform float uYaw;          // -1 (left 3/4) .. 0 (front) .. +1 (right/rear 3/4)
-  uniform float uLocalYaw;     // -1 .. +1 continuous local 2.5D yaw inside active studio frame
-  uniform float uHandoffMix;   // 0 when stationary; brief 0..0.48 ONLY during active turning across ~22° seam
-  uniform float uHandoffDir;   // -1 or +1 turn direction for depth-advected alignment
-  uniform float uAngularVel;   // smoothed angular speed for subtle motion-glide polish
-  uniform float uPitch;        // -1 .. +1 vertical viewing tilt
+  uniform float uLocalYaw;     // -1 .. +1 local angle offset inside current studio anchor
+  uniform float uHandoffMix;   // 0 when stationary; brief 0..0.46 during active turntable crossing
+  uniform float uHandoffDir;   // -1 or +1 turn direction
+  uniform float uAngleFade;    // 0..1 smooth cosine-eased glide between studio frames
+  uniform float uAngularVel;   // smoothed angular velocity
+  uniform float uPitch;        // -1 .. +1 vertical camera elevation
   uniform vec2 uHoverTilt;     // subtle passive hover parallax
   uniform vec2 uPan;           // free drag pan offset
   uniform float uZoom;         // 0.88 .. 3.2
   uniform float uTime;
 
-  // Interactive studio key light (screen/photo space 0..1)
+  // Interactive studio key light & smooth 4-channel lightingMood weights
   uniform vec2 uLightPos;
-  uniform float uLightMode;    // 0 daylight, 1 golden, 2 runway-dark, 3 tokyo-night
+  uniform vec4 uMoodWeights;   // (daylight, golden, runway-dark, tokyo-night), sums to 1.0
 
   // Optical dressing curtain & before/after split
   uniform float uScanProgress;
@@ -140,9 +198,12 @@ const FRAGMENT_SHADER = `
   uniform float uTintZone2;
   uniform vec3 uTintColor2;
   uniform vec3 uSourceColor2;
-  uniform float uOuterBottomY; // 0.425 for blazer/jacket hem, 0.255 for long coat hem
-  uniform float uFabricSheen;  // specular multiplier by fabric (wool/knit/silk/leather)
+  uniform float uOuterBottomY; // 0.425 for blazer/jacket hem, 0.22 for long coat hem
+  uniform float uFabricSheen;  // specular multiplier by fabric
   uniform float uFabricType;   // 0 wool, 1 knit, 2 denim, 3 silk, 4 cotton, 5 leather
+  uniform float uMetallicFactor;
+  uniform float uMatteRoughness;
+  uniform float uDrapeWeight;
 
   // True in-shader optical 2.4x fabric loupe
   uniform vec3 uLoupe;
@@ -151,29 +212,53 @@ const FRAGMENT_SHADER = `
     return dot(c, vec3(0.299, 0.587, 0.114));
   }
 
-  // Smooth anatomical 3D body volume depth field (0 = room wall, 1 = foreground figure)
-  float bodyDepthField(vec2 p) {
-    vec2 dh = (p - vec2(0.5, 0.81)) / vec2(0.088, 0.098);
-    float head = exp(-dot(dh, dh) * 1.4);
-
-    vec2 dt = (p - vec2(0.5, 0.61)) / vec2(0.165, 0.175);
-    float torso = exp(-dot(dt, dt) * 1.2);
-
-    vec2 dl = (p - vec2(0.5, 0.37)) / vec2(0.16, 0.24);
-    float lower = exp(-dot(dl, dl) * 1.15);
-
-    vec2 dp = (p - vec2(0.5, 0.10)) / vec2(0.25, 0.088);
-    float plinth = exp(-dot(dp, dp) * 1.55) * 0.68;
-
-    return clamp(max(max(head, torso), max(lower, plinth)), 0.0, 1.0);
+  float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
   }
 
-  // Gentle Gaussian-windowed anthropometric proportion warp strictly inside body envelope
+  float valueNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+  }
+
+  // Exact projective 3x3 homography application around center pivot (0.5, 0.5)
+  vec2 applyProjectiveMat(mat3 m, vec2 uv) {
+    vec3 projected = m * vec3(uv - vec2(0.5, 0.5), 1.0);
+    return projected.xy / max(0.55, projected.z) + vec2(0.5, 0.5);
+  }
+
+  // Optical f/1.4 circular prime-lens bokeh disc with aspect-true creamy Gaussian-edge falloff
+  float bokehDisc(vec2 uv, vec2 center, float radius, float softness) {
+    float aspectComp = clamp(uResolution.x / max(1.0, uResolution.y), 0.72, 1.45);
+    float d = length((uv - center) * vec2(aspectComp, 1.0));
+    float soft = max(0.32, softness);
+    float body = 1.0 - smoothstep(radius * (1.0 - soft), radius * (1.0 + soft * 1.15), d);
+    float core = exp(-dot(d, d) / max(0.0001, radius * radius * 0.85));
+    float subtleRim = smoothstep(radius * 0.58, radius * 0.92, d) * body;
+    return clamp(body * (0.64 + subtleRim * 0.10) + core * 0.24, 0.0, 1.0);
+  }
+
+  // Gentle Gaussian-windowed anthropometric proportion calibration (exact identity at default profile)
   vec2 applyBodyCalibration(vec2 uv) {
+    float deltaSum =
+      abs(uHeightScale - 1.0) +
+      abs(uShoulderScale - 1.0) +
+      abs(uWaistScale - 1.0) +
+      abs(uHipScale - 1.0);
+    if (deltaSum < 0.002) return uv;
+
     vec2 c = uv - vec2(0.5, 0.5);
     float centerMask = exp(-pow(c.x / 0.25, 2.0));
 
-    float hDelta = (uHeightScale - 1.0) * 0.38;
+    float hDelta = (uHeightScale - 1.0) * 0.36;
     float yShift = (uv.y - 0.52) * (-hDelta) * centerMask * smoothstep(0.06, 0.22, uv.y) * smoothstep(0.96, 0.84, uv.y);
 
     float shoulderBand = exp(-pow((uv.y - 0.67) / 0.11, 2.0));
@@ -181,55 +266,272 @@ const FRAGMENT_SHADER = `
     float hipBand      = exp(-pow((uv.y - 0.43) / 0.11, 2.0));
 
     float widthFactor = 1.0
-      + (uShoulderScale - 1.0) * 0.44 * shoulderBand
-      + (uWaistScale    - 1.0) * 0.46 * waistBand
-      + (uHipScale      - 1.0) * 0.44 * hipBand;
+      + (uShoulderScale - 1.0) * 0.40 * shoulderBand
+      + (uWaistScale    - 1.0) * 0.42 * waistBand
+      + (uHipScale      - 1.0) * 0.40 * hipBand;
 
-    float xNew = 0.5 + mix(c.x, c.x / max(0.74, widthFactor), centerMask * 0.86);
+    float xNew = 0.5 + mix(c.x, c.x / max(0.76, widthFactor), centerMask * 0.84);
     return vec2(xNew, clamp(uv.y + yShift, 0.002, 0.998));
   }
 
-  // Sample dense 5-angle studio turntable with continuous 2.5D cylindrical perspective
-  // and velocity-gated depth-advected motion compensation:
-  // - Stationary at ANY angle -> uHandoffMix == 0.0 -> 100% single sharp photo, ZERO ghosting!
-  // - Actively turning across a ~22° frame seam -> brief depth-aligned flow for liquid-smooth turns!
-  vec3 sampleTurntable(vec2 uv, float depth) {
-    float localY = uHasAngles < 0.5 ? uYaw : uLocalYaw;
-    float c = uv.x - 0.5;
-    // Continuous 3D cylindrical foreshortening + slight vertical horizon curve on foreground figure
-    float squeeze = 1.0 + abs(localY) * 0.052 * depth;
-    vec2 perspUv = vec2(
-      clamp(0.5 + c * squeeze - localY * 0.015 * depth, 0.002, 0.998),
-      clamp(uv.y + abs(c) * localY * 0.016 * depth, 0.002, 0.998)
-    );
+  // Helper returning premultiplied-safe RGBA from native cutout OR fallback matte texture
+  vec4 sampleSubjectTex(sampler2D colorTex, sampler2D maskTex, vec2 uv, float nativeAlpha) {
+    if (uv.x < 0.002 || uv.x > 0.998 || uv.y < 0.002 || uv.y > 0.998) {
+      return vec4(0.0);
+    }
+    vec4 s = texture2D(colorTex, uv);
+    float a = nativeAlpha > 0.5 ? s.a : texture2D(maskTex, uv).r;
+    return vec4(s.rgb, clamp(a, 0.0, 1.0));
+  }
 
-    if (uHasAngles < 0.5 || uHandoffMix <= 0.002) {
-      return texture2D(uTexCurr, perspUv).rgb;
+  // Distortion-free projective turntable foreground sampler:
+  // Uses exact collinearity-preserving 3x3 perspective matrix + cosine-eased premultiplied handoffs
+  vec4 sampleTurntableSubject(vec2 uv) {
+    vec4 curr = sampleSubjectTex(uTexCurr, uMaskCurr, uv, uUseNativeAlpha);
+
+    // 1. Silky cosine-eased frame glide when stepping or jumping between studio anchors
+    if (uHasAngles > 0.5 && uAngleFade < 0.998) {
+      float fEase = 0.5 - 0.5 * cos(clamp(uAngleFade, 0.0, 1.0) * 3.14159265);
+      vec4 fromS = sampleSubjectTex(uTexFadeFrom, uMaskFadeFrom, uv, uUseNativeAlpha);
+      vec3 premul = mix(fromS.rgb * fromS.a, curr.rgb * curr.a, fEase);
+      float mixA = mix(fromS.a, curr.a, fEase);
+      curr = vec4(mixA > 0.001 ? premul / mixA : curr.rgb, mixA);
     }
 
-    // Active-motion optical-flow depth advection aligns adjacent ~22° studio frames smoothly
-    float shift = 0.024 * depth;
-    vec2 uvA = clamp(perspUv + vec2(uHandoffDir * uHandoffMix * shift, 0.0), vec2(0.002), vec2(0.998));
-    vec2 uvB = clamp(perspUv - vec2(uHandoffDir * (1.0 - uHandoffMix) * shift, 0.0), vec2(0.002), vec2(0.998));
-    vec3 colA = texture2D(uTexCurr, uvA).rgb;
-    vec3 colB = texture2D(uTexAdj, uvB).rgb;
-    return mix(colA, colB, uHandoffMix);
+    // 2. Active-drag brief seam crossfade with gentle tangential glide (premultiplied alpha)
+    if (uHasAngles > 0.5 && uHandoffMix > 0.002) {
+      float glide = 0.0055 * uHandoffDir;
+      vec2 uvA = clamp(uv + vec2(glide * uHandoffMix, 0.0), vec2(0.002), vec2(0.998));
+      vec2 uvB = clamp(uv - vec2(glide * (1.0 - uHandoffMix), 0.0), vec2(0.002), vec2(0.998));
+      vec4 sA = sampleSubjectTex(uTexCurr, uMaskCurr, uvA, uUseNativeAlpha);
+      vec4 sB = sampleSubjectTex(uTexAdj, uMaskAdj, uvB, uUseNativeAlpha);
+      vec3 premul = mix(sA.rgb * sA.a, sB.rgb * sB.a, uHandoffMix);
+      float mixA = mix(sA.a, sB.a, uHandoffMix);
+      curr = vec4(mixA > 0.001 ? premul / mixA : sA.rgb, mixA);
+    }
+
+    return curr;
+  }
+
+  /**
+   * Immersive Multi-Plane Architectural Studio Backdrop with Optical f/1.8 DoF Bokeh
+   * & Continuous Real-Time lightingMood Gradient Interpolation:
+   * - Plane 1 (uFarPerspMat, z = -2.6): Defocused atelier skylight, soft window bloom & circular bokeh orbs
+   * - Plane 2 (uMidPerspMat, z = -1.6): Optically softened Venetian plaster gallery panels & recessed arch niche
+   * - Plane 3 (focal plane): Perspective micro-cement floor with distance blur & mood-reactive specular bounce
+   * - Plane 4 (z = -0.10, crisp focus): Sculptural round honed-travertine pedestal + real-time shoe contact shadow
+   */
+  vec3 renderImmersiveStudioBackdrop(
+    vec2 baseUv,
+    vec2 fgUv,
+    float subjectAlpha
+  ) {
+    float wDay   = uMoodWeights.x;
+    float wGold  = uMoodWeights.y;
+    float wDark  = uMoodWeights.z;
+    float wTokyo = uMoodWeights.w;
+    float darkFactor = clamp(wDark + wTokyo, 0.0, 1.0);
+
+    // True projective 3x3 depth-plane UVs (far bokeh plane orbits faster than mid plaster wall!)
+    vec2 midUv = applyProjectiveMat(uMidPerspMat, baseUv);
+    vec2 farUv = applyProjectiveMat(uFarPerspMat, baseUv);
+
+    // Subtle perspective-tilted wall-to-floor horizon line
+    float horizonSlope = uYaw * 0.0055 * (baseUv.x - 0.5);
+    float floorY = 0.190 - uPitch * 0.015 + horizonSlope;
+    // Soft optical depth-of-field horizon transition (lens CoC softness at wall distance)
+    float isWall = smoothstep(floorY - 0.008, floorY + 0.008, baseUv.y);
+
+    // Soft defocused mineral limewash plaster texture (low-frequency velvety bokeh grain, zero digital harshness)
+    float plasterSoftA = valueNoise(midUv * vec2(4.5, 6.0));
+    float plasterSoftB = valueNoise(midUv * vec2(12.0, 16.0));
+    float plasterGrain = (plasterSoftA - 0.5) * 0.024 + (plasterSoftB - 0.5) * 0.008;
+
+    // Softly defocused recessed architectural gallery wall panels + subtle arched atelier alcove
+    // Wide smoothstep widths simulate authentic f/1.8 shallow depth-of-field blur!
+    float grooveL = exp(-pow((midUv.x - 0.168) / 0.014, 2.0));
+    float grooveR = exp(-pow((midUv.x - 0.832) / 0.014, 2.0));
+    float grooveHiL = exp(-pow((midUv.x - 0.178) / 0.018, 2.0));
+    float grooveHiR = exp(-pow((midUv.x - 0.822) / 0.018, 2.0));
+    float wallGrooveShade = 1.0 - (grooveL + grooveR) * 0.062 + (grooveHiL + grooveHiR) * 0.018;
+
+    // Soft out-of-focus tall atelier architectural arch behind the subject (subtly frames silhouette)
+    vec2 archP = (midUv - vec2(0.5, 0.54)) / vec2(0.28, 0.42);
+    float archTopDist = length(vec2(archP.x, max(0.0, archP.y - 0.30)));
+    float inArch = 1.0 - smoothstep(0.88, 1.12, archTopDist);
+    float archRecess = inArch * smoothstep(floorY, floorY + 0.08, baseUv.y);
+    float archEdgeLight = smoothstep(0.86, 1.02, archTopDist) * (1.0 - smoothstep(1.02, 1.18, archTopDist)) * smoothstep(0.20, 0.72, midUv.y);
+
+    // Interactive key-light radial gradient across the defocused gallery wall
+    vec2 lightAnchor = vec2(mix(0.5, uLightPos.x, 0.78), mix(0.62, uLightPos.y, 0.72));
+    float keyDist = length((farUv - lightAnchor) * vec2(1.04, 0.86));
+    float keyWash = exp(-keyDist * 1.15);
+    float topGrad = smoothstep(0.08, 0.96, midUv.y);
+    float wallVignette = 1.0 - smoothstep(0.32, 1.02, abs(midUv.x - 0.5) * 1.38) * 0.14;
+
+    // Soft defocused baseboard AO & upper cornice shadow
+    float baseboardAO = 1.0 - exp(-max(0.0, baseUv.y - floorY) * 48.0) * 0.105;
+    float topShadow = 1.0 - smoothstep(0.86, 1.02, baseUv.y) * 0.085;
+
+    // --- 4 Continuous Mood Atmospheres (computed cleanly & smoothly blended via uMoodWeights) ---
+
+    // 0) Daylight Salon — Parisian north-facing atelier with frosted tall-window soft bokeh bloom
+    float dayWindowBloom = exp(-length((farUv - vec2(0.14, 0.68)) * vec2(1.35, 0.78)) * 1.45);
+    float dayBokehSoft =
+      bokehDisc(farUv, vec2(0.18, 0.74), 0.14, 0.65) * 0.45 +
+      bokehDisc(farUv, vec2(0.82, 0.66), 0.12, 0.70) * 0.25;
+    vec3 wallDay = mix(vec3(0.838, 0.820, 0.790), vec3(0.935, 0.920, 0.892), clamp(keyWash * 0.62 + topGrad * 0.22 + dayWindowBloom * 0.34, 0.0, 1.0));
+    wallDay = mix(wallDay, wallDay * 0.968, archRecess * 0.65) + vec3(0.99, 0.97, 0.94) * (archEdgeLight * 0.025 + dayBokehSoft * 0.055);
+    vec3 floorDay = mix(vec3(0.778, 0.758, 0.726), vec3(0.862, 0.844, 0.814), smoothstep(floorY, 0.0, baseUv.y) * 0.75 + keyWash * 0.25);
+    vec3 plinthTopDay = vec3(0.898, 0.878, 0.844);
+    vec3 plinthSideDay = vec3(0.788, 0.766, 0.728);
+
+    // 1) Golden Hour — 3400K sunset atelier with optically blurred sunbeams & warm floating bokeh
+    float diag = (farUv.x * 0.76 + farUv.y * 0.58) * 6.8 + (uLightPos.x - 0.5) * 1.9;
+    float softBlinds = smoothstep(0.08, 0.92, sin(diag) * 0.5 + 0.5);
+    float sunSweep = smoothstep(-0.05, 0.95, 1.02 - farUv.x * 0.88 + farUv.y * 0.36);
+    float goldBokeh =
+      bokehDisc(farUv, vec2(0.20 + sin(uTime * 0.18) * 0.008, 0.76), 0.13, 0.62) * 0.65 +
+      bokehDisc(farUv, vec2(0.32, 0.60 + cos(uTime * 0.15) * 0.007), 0.085, 0.58) * 0.52 +
+      bokehDisc(farUv, vec2(0.79, 0.72), 0.11, 0.68) * 0.38;
+    vec3 wallGold = mix(vec3(0.685, 0.590, 0.495), vec3(0.955, 0.835, 0.665), clamp(keyWash * 0.48 + softBlinds * sunSweep * 0.52, 0.0, 1.0));
+    wallGold = mix(wallGold, wallGold * 0.95, archRecess * 0.60) + vec3(1.0, 0.84, 0.54) * (goldBokeh * 0.16 + archEdgeLight * 0.045);
+    vec3 floorGold = mix(vec3(0.625, 0.542, 0.455), vec3(0.845, 0.730, 0.590), smoothstep(floorY, 0.0, baseUv.y) * (0.55 + softBlinds * 0.45));
+    vec3 plinthTopGold = vec3(0.902, 0.812, 0.692);
+    vec3 plinthSideGold = vec3(0.715, 0.622, 0.518);
+
+    // 2) Runway Dark — Milan obsidian gallery with volumetric overhead cone + soft backstage tungsten bokeh
+    float coneX = mix(0.5, uLightPos.x, 0.48);
+    float coneWidth = mix(0.18, 0.44, 1.0 - farUv.y);
+    float cone = exp(-pow((farUv.x - coneX) / coneWidth, 2.0)) * smoothstep(0.02, 0.96, farUv.y + 0.12);
+    float darkHaze = exp(-length((midUv - vec2(0.5, 0.56)) * vec2(1.45, 1.05)) * 1.65);
+    float darkBokeh =
+      bokehDisc(farUv, vec2(0.15, 0.72), 0.068, 0.48) * 0.65 +
+      bokehDisc(farUv, vec2(0.24, 0.64), 0.046, 0.44) * 0.48 +
+      bokehDisc(farUv, vec2(0.83, 0.75), 0.072, 0.52) * 0.62 +
+      bokehDisc(farUv, vec2(0.75, 0.61), 0.042, 0.46) * 0.42;
+    vec3 wallDark = mix(vec3(0.052, 0.058, 0.074), vec3(0.215, 0.228, 0.262), clamp(cone * 0.78 + darkHaze * 0.28 + keyWash * 0.18, 0.0, 1.0));
+    wallDark += vec3(0.95, 0.86, 0.72) * darkBokeh * 0.14 + vec3(0.65, 0.74, 0.92) * archEdgeLight * 0.055;
+    vec3 floorDark = mix(vec3(0.044, 0.049, 0.062), vec3(0.158, 0.166, 0.190), exp(-pow((baseUv.x - coneX) / 0.34, 2.0)) * (0.65 + smoothstep(floorY, 0.0, baseUv.y) * 0.35));
+    vec3 plinthTopDark = vec3(0.258, 0.256, 0.262);
+    vec3 plinthSideDark = vec3(0.118, 0.122, 0.138);
+
+    // 3) Tokyo Rainy Night — Twilight indigo glass gallery with lush multi-depth amber & cyan f/1.8 bokeh
+    float leftGlow = exp(-length((farUv - vec2(0.15, 0.62)) * vec2(1.22, 0.85)) * 1.38);
+    float rightGlow = exp(-length((farUv - vec2(0.85, 0.58)) * vec2(1.22, 0.85)) * 1.38);
+    float tokyoAmberBokeh =
+      bokehDisc(farUv, vec2(0.14, 0.74 + sin(uTime * 0.22) * 0.006), 0.078, 0.42) * 0.90 +
+      bokehDisc(farUv, vec2(0.26, 0.58), 0.052, 0.38) * 0.75 +
+      bokehDisc(midUv, vec2(0.20, 0.42), 0.044, 0.46) * 0.58 +
+      bokehDisc(farUv, vec2(0.35, 0.79), 0.036, 0.40) * 0.52;
+    float tokyoCyanBokeh =
+      bokehDisc(farUv, vec2(0.85, 0.70 + cos(uTime * 0.20) * 0.006), 0.084, 0.44) * 0.92 +
+      bokehDisc(farUv, vec2(0.74, 0.54), 0.054, 0.38) * 0.76 +
+      bokehDisc(midUv, vec2(0.81, 0.39), 0.048, 0.46) * 0.60 +
+      bokehDisc(farUv, vec2(0.67, 0.77), 0.038, 0.40) * 0.50;
+    vec3 wallTokyo = mix(vec3(0.058, 0.082, 0.142), vec3(0.115, 0.150, 0.235), topGrad * 0.55 + keyWash * 0.35)
+      + vec3(0.32, 0.16, 0.06) * leftGlow * 0.88
+      + vec3(0.05, 0.22, 0.34) * rightGlow * 0.92
+      + vec3(1.0, 0.66, 0.32) * tokyoAmberBokeh * 0.34
+      + vec3(0.26, 0.82, 1.0) * tokyoCyanBokeh * 0.34;
+    vec3 floorTokyo = vec3(0.052, 0.070, 0.118)
+      + vec3(0.20, 0.11, 0.05) * exp(-pow((baseUv.x - 0.24) / 0.30, 2.0)) * 0.52
+      + vec3(0.05, 0.16, 0.25) * exp(-pow((baseUv.x - 0.76) / 0.30, 2.0)) * 0.52;
+    vec3 plinthTopTokyo = vec3(0.210, 0.238, 0.302);
+    vec3 plinthSideTokyo = vec3(0.105, 0.125, 0.180);
+
+    // Smooth continuous blend across all 4 lighting moods!
+    vec3 wallBase = wallDay * wDay + wallGold * wGold + wallDark * wDark + wallTokyo * wTokyo;
+    vec3 floorBase = floorDay * wDay + floorGold * wGold + floorDark * wDark + floorTokyo * wTokyo;
+    vec3 plinthTopBase = plinthTopDay * wDay + plinthTopGold * wGold + plinthTopDark * wDark + plinthTopTokyo * wTokyo;
+    vec3 plinthSideBase = plinthSideDay * wDay + plinthSideGold * wGold + plinthSideDark * wDark + plinthSideTokyo * wTokyo;
+
+    vec3 wallCol = (wallBase + plasterGrain) * wallVignette * wallGrooveShade * baseboardAO * topShadow;
+
+    // Optical depth-separation subtle studio hair-bounce mist behind model silhouette
+    float depthMist = exp(-length((baseUv - vec2(0.5, 0.55)) * vec2(1.65, 1.10)) * 1.85);
+    vec3 mistTint = vec3(0.98, 0.96, 0.93) * wDay
+      + vec3(1.0, 0.87, 0.68) * wGold
+      + vec3(0.28, 0.31, 0.38) * wDark
+      + vec3(0.20, 0.34, 0.50) * wTokyo;
+    wallCol = mix(wallCol, mistTint, depthMist * mix(0.075, 0.14, darkFactor));
+
+    // Perspective floor with progressive distance softness & subtle specular reflection pool
+    float floorCrease = 1.0 - exp(-max(0.0, floorY - baseUv.y) * 44.0) * 0.14;
+    float floorDistFade = smoothstep(0.0, floorY, baseUv.y);
+    float floorSpecPool = exp(-pow((baseUv.x - mix(0.5, uLightPos.x, 0.55)) / 0.30, 2.0)) * (1.0 - floorDistFade * 0.45);
+    vec3 floorCol = (floorBase + plasterGrain * (0.68 - floorDistFade * 0.28)) * floorCrease;
+    floorCol += mistTint * floorSpecPool * mix(0.035, 0.085, darkFactor);
+
+    // Soft out-of-focus ambient shadow cast by model onto gallery wall opposite key light
+    vec2 shadowCenter = vec2(0.5 + (0.5 - uLightPos.x) * 0.14, 0.46);
+    vec2 sd = (baseUv - shadowCenter) / vec2(0.18, 0.36);
+    float wallCastShadow = exp(-dot(sd, sd) * 1.35) * 0.068 * (1.0 - subjectAlpha * 0.5);
+    wallCol *= (1.0 - wallCastShadow);
+
+    vec3 roomCol = mix(floorCol, wallCol, isWall);
+
+    // Sculptural Round Honed Travertine Plinth in crisp focal plane beneath normalized shoes (y ≈ 0.098)
+    vec2 plinthCenter = vec2(0.5 - uYaw * 0.008 - uHoverTilt.x * 0.002, 0.096 - uPitch * 0.009);
+    float rx = 0.232;
+    float ry = 0.036 + uPitch * 0.004;
+    float plinthThick = 0.038;
+
+    // Grounded ambient shadow cast by plinth onto micro-cement floor
+    vec2 pShD = (baseUv - (plinthCenter - vec2((uLightPos.x - 0.5) * 0.026, plinthThick + 0.009))) / vec2(rx * 1.14, ry * 1.28);
+    float plinthFloorShadow = exp(-dot(pShD, pShD) * 1.35) * mix(0.21, 0.50, darkFactor);
+    roomCol *= (1.0 - plinthFloorShadow * (1.0 - isWall * 0.85));
+
+    // Crisp in-focus travertine horizontal stone veining (rotates smoothly with yaw)
+    float travVein = (valueNoise(vec2(baseUv.x * 16.0 - uYaw * 1.15, baseUv.y * 65.0)) - 0.5) * 0.042;
+
+    vec2 topD = (baseUv - plinthCenter) / vec2(rx, ry);
+    float topDist = length(topD);
+    float inTop = 1.0 - smoothstep(0.975, 1.015, topDist);
+
+    float sideDx = (baseUv.x - plinthCenter.x) / rx;
+    float inSideX = 1.0 - smoothstep(0.985, 1.015, abs(sideDx));
+    float arcTopY = plinthCenter.y - ry * sqrt(max(0.0, 1.0 - clamp(sideDx * sideDx, 0.0, 1.0)));
+    float arcBotY = arcTopY - plinthThick;
+    float inSideY = smoothstep(arcBotY - 0.003, arcBotY + 0.003, baseUv.y) * (1.0 - smoothstep(arcTopY - 0.002, arcTopY + 0.003, baseUv.y));
+    float inSide = inSideX * inSideY * (1.0 - inTop);
+
+    float cylShade = 0.82 + 0.24 * clamp(1.0 - abs(sideDx - (uLightPos.x - 0.5) * 1.35), 0.0, 1.0);
+    vec3 plinthSideCol = (plinthSideBase + travVein * 0.9) * cylShade * mix(0.86, 1.0, smoothstep(arcBotY, arcTopY, baseUv.y));
+
+    float topBevel = smoothstep(0.86, 0.97, topDist) * (1.0 - smoothstep(0.97, 1.01, topDist)) * 0.055;
+    float topLight = 0.94 + 0.10 * clamp(1.0 - length(baseUv - vec2(uLightPos.x, 0.14)), 0.0, 1.0);
+    vec3 plinthTopCol = (plinthTopBase + travVein) * topLight + vec3(topBevel);
+
+    // Real-time silhouette-projected shoe contact shadow cast onto the travertine plinth top
+    if (inTop > 0.01 && fgUv.x > 0.15 && fgUv.x < 0.85) {
+      float lightShiftX = (0.5 - uLightPos.x) * 0.022;
+      float sNear = sampleSubjectTex(uTexCurr, uMaskCurr, clamp(vec2(fgUv.x - lightShiftX * 0.4, fgUv.y + 0.012), vec2(0.002), vec2(0.998)), uUseNativeAlpha).a;
+      float sMid  = sampleSubjectTex(uTexCurr, uMaskCurr, clamp(vec2(fgUv.x - lightShiftX, fgUv.y + 0.026), vec2(0.002), vec2(0.998)), uUseNativeAlpha).a;
+      float sWide = sampleSubjectTex(uTexCurr, uMaskCurr, clamp(vec2(fgUv.x - lightShiftX * 1.6, fgUv.y + 0.044), vec2(0.002), vec2(0.998)), uUseNativeAlpha).a;
+      float soleProximity = smoothstep(0.055, 0.115, baseUv.y) * smoothstep(0.145, 0.095, baseUv.y);
+      float shoeCast = clamp(sNear * 0.65 + sMid * 0.45 + sWide * 0.25, 0.0, 1.0) * soleProximity;
+
+      vec2 shoeAmbD = (baseUv - vec2(plinthCenter.x + lightShiftX * 0.9, plinthCenter.y + 0.004)) / vec2(0.115, 0.020);
+      float ambFoot = exp(-dot(shoeAmbD, shoeAmbD) * 1.55) * 0.45;
+      float totalFootShadow = clamp(max(shoeCast, ambFoot), 0.0, 1.0);
+      plinthTopCol *= (1.0 - totalFootShadow * mix(0.34, 0.58, darkFactor));
+    }
+
+    roomCol = mix(roomCol, plinthSideCol, inSide);
+    roomCol = mix(roomCol, plinthTopCol, inTop);
+
+    return roomCol;
   }
 
   // Chromatic-locked edge-sharp segmentation for custom scanned & mix-and-match garments
-  float garmentZoneMaskFor(vec2 p, vec3 rgb, float zone, vec3 srcCol) {
+  float garmentZoneMaskFor(vec2 p, vec3 rgb, float zone, vec3 srcCol, float fgAlpha) {
     if (zone < 0.5) return 0.0;
 
-    // Exclude plaster wall tones
-    float wallDist = length(rgb - vec3(0.83, 0.79, 0.72));
-    float notWall = smoothstep(0.11, 0.23, wallDist);
-
-    // Exclude human skin tones (hands / neck / face)
     float skinScore = smoothstep(0.06, 0.16, rgb.r - rgb.b) * smoothstep(0.50, 0.72, rgb.r) * (1.0 - smoothstep(0.15, 0.34, abs(rgb.r - rgb.g - 0.10)));
     float notSkin = 1.0 - skinScore * 0.88;
     float faceY = smoothstep(0.77, 0.725, p.y);
 
-    // Lighting-invariant chromaticity lock with wide shadow crease tolerance
     vec3 nRgb = normalize(rgb + vec3(0.08));
     vec3 nSrc = normalize(srcCol + vec3(0.08));
     float dirDist = length(nRgb - nSrc);
@@ -240,59 +542,50 @@ const FRAGMENT_SHADER = `
     float chromaMatch = smoothstep(0.08, 0.45, chromaRaw);
 
     float dx = abs(p.x - 0.5);
-    float bodyX = 1.0 - smoothstep(0.16, 0.27, dx);
+    float bodyX = 1.0 - smoothstep(0.18, 0.29, dx);
     float zoneY = 0.0;
 
     if (zone < 1.5) {
-      // Outerwear (silhouette-aware hem cutoff: blazer/vest/jacket hem vs long coat/trench hem)
       zoneY = smoothstep(uOuterBottomY - 0.018, uOuterBottomY + 0.025, p.y) * smoothstep(0.76, 0.69, p.y);
-      return clamp(zoneY * bodyX * faceY * notWall * notSkin * chromaMatch, 0.0, 1.0);
+      return clamp(zoneY * bodyX * faceY * fgAlpha * notSkin * chromaMatch, 0.0, 1.0);
     } else if (zone < 2.5) {
-      // Top
       zoneY = smoothstep(0.47, 0.535, p.y) * smoothstep(0.76, 0.70, p.y);
-      float coreX = 1.0 - smoothstep(0.12, 0.21, dx);
-      return clamp(zoneY * coreX * faceY * notWall * notSkin * chromaMatch, 0.0, 1.0);
+      float coreX = 1.0 - smoothstep(0.13, 0.22, dx);
+      return clamp(zoneY * coreX * faceY * fgAlpha * notSkin * chromaMatch, 0.0, 1.0);
     } else if (zone < 3.5) {
-      // Bottom — covers full high-waisted trousers & midi skirts while keeping shoes cleanly untouched
       zoneY = smoothstep(0.135, 0.175, p.y) * smoothstep(0.605, 0.555, p.y);
-      float legX = 1.0 - smoothstep(0.115, 0.20, dx);
-      return clamp(zoneY * legX * notWall * notSkin * chromaMatch, 0.0, 1.0);
+      float legX = 1.0 - smoothstep(0.12, 0.21, dx);
+      return clamp(zoneY * legX * fgAlpha * notSkin * chromaMatch, 0.0, 1.0);
     } else {
-      // Dress
       zoneY = smoothstep(0.145, 0.21, p.y) * smoothstep(0.76, 0.70, p.y);
-      float dressX = 1.0 - smoothstep(0.13, 0.22, dx);
-      return clamp(zoneY * dressX * faceY * notWall * notSkin * chromaMatch, 0.0, 1.0);
+      float dressX = 1.0 - smoothstep(0.14, 0.23, dx);
+      return clamp(zoneY * dressX * faceY * fgAlpha * notSkin * chromaMatch, 0.0, 1.0);
     }
   }
 
   // Real-time photorealistic virtual-self skin tone & hair hue grading
-  vec3 applyVirtualSelfGrading(vec3 rgb, vec2 p) {
+  vec3 applyVirtualSelfGrading(vec3 rgb, vec2 p, float fgAlpha) {
     vec3 outCol = rgb;
 
-    // 1. Natural skin tone shift (face, neck, hands, ankles) relative to baseline #E5C7B2
     vec3 baseSkin = vec3(0.898, 0.780, 0.698);
     float skinDelta = length(uSkinTone - baseSkin);
     if (skinDelta > 0.02) {
-      float bodyEnv = exp(-pow((p.x - 0.5) / 0.17, 2.0)) * smoothstep(0.08, 0.16, p.y) * smoothstep(0.92, 0.85, p.y);
-      float wallDist = length(rgb - vec3(0.83, 0.79, 0.72));
       float isSkin =
         smoothstep(0.05, 0.14, rgb.r - rgb.b) *
         smoothstep(0.42, 0.66, rgb.r) *
         (1.0 - smoothstep(0.12, 0.28, abs(rgb.r - rgb.g - 0.10))) *
-        smoothstep(0.07, 0.17, wallDist) *
-        bodyEnv;
+        fgAlpha;
       if (isSkin > 0.01) {
         vec3 ratio = clamp(uSkinTone / max(baseSkin, vec3(0.15)), vec3(0.52), vec3(1.16));
         outCol = mix(outCol, clamp(outCol * ratio, 0.0, 1.0), isSkin * 0.72);
       }
     }
 
-    // 2. Subtle hair tone & sheen shift inside upper-head silhouette relative to baseline #231F20
     vec3 baseHair = vec3(0.137, 0.122, 0.125);
     float hairDelta = length(uHairColor - baseHair);
     if (hairDelta > 0.03) {
-      vec2 hd = (p - vec2(0.5, 0.815)) / vec2(0.11, 0.115);
-      float headRegion = exp(-dot(hd, hd) * 1.35) * smoothstep(0.69, 0.74, p.y);
+      vec2 hd = (p - vec2(0.5, 0.815)) / vec2(0.12, 0.12);
+      float headRegion = exp(-dot(hd, hd) * 1.35) * smoothstep(0.69, 0.74, p.y) * fgAlpha;
       float isDarkHair = (1.0 - smoothstep(0.16, 0.34, luma(rgb))) * headRegion;
       if (isDarkHair > 0.01) {
         float lum = luma(rgb);
@@ -304,115 +597,150 @@ const FRAGMENT_SHADER = `
     return outCol;
   }
 
-  // Smooth Leica filmic highlight shoulder so ivory silk & sunlit wool never clip to harsh white
   vec3 filmicRollOff(vec3 c) {
-    vec3 excess = max(c - vec3(0.86), vec3(0.0));
-    return min(c, vec3(0.86)) + excess / (vec3(1.0) + excess * 2.25);
+    vec3 excess = max(c - vec3(0.87), vec3(0.0));
+    return min(c, vec3(0.87)) + excess / (vec3(1.0) + excess * 2.2);
   }
 
-  // Real-time Sobel micro-normal reconstruction + Blinn-Phong studio relighting + Leica optical polish
-  vec3 applyMicroReliefRelighting(vec3 col, vec2 p, float depth, vec2 texel) {
-    // 4-tap luminance gradient for authentic fabric weave & fold micro-normals
-    vec3 cL = sampleTurntable(clamp(p - vec2(texel.x, 0.0), vec2(0.002), vec2(0.998)), depth);
-    vec3 cR = sampleTurntable(clamp(p + vec2(texel.x, 0.0), vec2(0.002), vec2(0.998)), depth);
-    vec3 cD = sampleTurntable(clamp(p - vec2(0.0, texel.y), vec2(0.002), vec2(0.998)), depth);
-    vec3 cU = sampleTurntable(clamp(p + vec2(0.0, texel.y), vec2(0.002), vec2(0.998)), depth);
+  float computeGarmentOnlyMask(vec2 p, vec3 rgb, float fgCore) {
+    float skinScore =
+      smoothstep(0.06, 0.16, rgb.r - rgb.b) *
+      smoothstep(0.48, 0.70, rgb.r) *
+      (1.0 - smoothstep(0.14, 0.30, abs(rgb.r - rgb.g - 0.10)));
+    float notSkin = 1.0 - skinScore * 0.90;
+    float verticalBand = smoothstep(0.135, 0.195, p.y) * smoothstep(0.76, 0.695, p.y);
+    return clamp(fgCore * verticalBand * notSkin, 0.0, 1.0);
+  }
 
-    float gx = luma(cR) - luma(cL);
-    float gy = luma(cU) - luma(cD);
+  // Real-time Sobel micro-normal reconstruction + Smooth Mood-Blended Garment Relighting
+  vec3 relightForegroundSubject(
+    vec3 col,
+    vec2 p,
+    float fgAlpha,
+    vec2 texel,
+    out float outFgCore
+  ) {
+    vec4 sL = sampleSubjectTex(uTexCurr, uMaskCurr, clamp(p - vec2(texel.x, 0.0), vec2(0.002), vec2(0.998)), uUseNativeAlpha);
+    vec4 sR = sampleSubjectTex(uTexCurr, uMaskCurr, clamp(p + vec2(texel.x, 0.0), vec2(0.002), vec2(0.998)), uUseNativeAlpha);
+    vec4 sD = sampleSubjectTex(uTexCurr, uMaskCurr, clamp(p - vec2(0.0, texel.y), vec2(0.002), vec2(0.998)), uUseNativeAlpha);
+    vec4 sU = sampleSubjectTex(uTexCurr, uMaskCurr, clamp(p + vec2(0.0, texel.y), vec2(0.002), vec2(0.998)), uUseNativeAlpha);
 
-    // Optical Leica 50mm f/2.8 separation: crisp micro-clarity on foreground textiles + gentle studio wall softness
-    vec3 blur4 = (cL + cR + cD + cU) * 0.25;
-    float bgSoftMask = (1.0 - smoothstep(0.05, 0.28, depth)) * 0.26;
-    col = mix(col, blur4, bgSoftMask);
-    col = clamp(col + (col - blur4) * 0.25 * depth, 0.0, 1.0);
+    float fgCore = min(fgAlpha, min(min(sL.a, sR.a), min(sD.a, sU.a)));
+    outFgCore = fgCore;
 
-    // Procedural high-frequency fabric micro-weave & anisotropic sheen (crisp on zoom & 2.4x loupe)
-    float detailGain = clamp((uZoom - 0.85) * 0.58 + (uLoupe.z > 0.5 ? 0.58 : 0.26), 0.20, 1.0);
-    float garmentBody = smoothstep(0.36, 0.78, depth) * smoothstep(0.14, 0.22, p.y) * smoothstep(0.74, 0.66, p.y);
+    float gx = luma(sR.rgb) - luma(sL.rgb);
+    float gy = luma(sU.rgb) - luma(sD.rgb);
+    float gradMag = length(vec2(gx, gy));
+
+    // Subtle Leica micro-clarity unsharp polish strictly inside garment interior
+    vec3 blur4 = (sL.rgb + sR.rgb + sD.rgb + sU.rgb) * 0.25;
+    col = clamp(col + (col - blur4) * 0.22 * fgCore, 0.0, 1.0);
+
+    float garmentMask = computeGarmentOnlyMask(p, col, fgCore);
+
+    float detailGain = clamp((uZoom - 0.85) * 0.56 + (uLoupe.z > 0.5 ? 0.58 : 0.24), 0.18, 1.0);
     float weaveSignal = 0.0;
     if (uFabricType < 0.5) {
-      // 0: Worsted Wool — diagonal fine twill
       weaveSignal = sin((p.x * 520.0 + p.y * 520.0)) * 0.55 + sin((p.x * 260.0 - p.y * 260.0)) * 0.25;
     } else if (uFabricType < 1.5) {
-      // 1: Merino Knit — fine vertical rib
       weaveSignal = sin(p.x * 420.0) * 0.75 + sin(p.y * 620.0) * 0.2;
     } else if (uFabricType < 2.5) {
-      // 2: Selvedge Denim — crisp 45° twill
       weaveSignal = sin((p.x * 480.0 - p.y * 480.0)) * 0.8;
     } else if (uFabricType < 3.5) {
-      // 3: Heavy Silk / Brocade / Velvet — ultra-fine sheen weft
       weaveSignal = sin(p.y * 740.0) * 0.38 + sin((p.x * 360.0 + p.y * 360.0)) * 0.22;
     } else if (uFabricType < 4.5) {
-      // 4: Crisp Poplin Cotton — balanced micro cross-weave
       weaveSignal = sin(p.x * 560.0) * sin(p.y * 560.0) * 0.65;
     } else {
-      // 5: Calfskin Leather — soft pebble micro-grain
       weaveSignal = sin(p.x * 390.0 + sin(p.y * 310.0) * 1.4) * 0.55;
     }
-    col = clamp(col * (1.0 + weaveSignal * 0.019 * garmentBody * detailGain), 0.0, 1.0);
+    col = clamp(col * (1.0 + weaveSignal * 0.019 * garmentMask * detailGain), 0.0, 1.0);
 
-    // Cylindrical body macro-normal blended with Sobel fabric fold micro-normal
-    vec3 bodyNormal = normalize(vec3((p.x - 0.5) * 1.9 + uYaw * 0.45, (p.y - 0.55) * 0.5, 1.0));
-    vec3 microNormal = normalize(vec3(-gx * 4.0, -gy * 4.0, 1.0));
-    vec3 N = normalize(mix(bodyNormal, microNormal, 0.60 * depth));
+    float lightYawOrbit = uHasAngles < 0.5 ? uYaw * 0.55 : uLocalYaw * 0.20;
+    vec3 bodyNormal = normalize(vec3((p.x - 0.5) * 1.85 + lightYawOrbit, (p.y - 0.55) * 0.45, 1.0));
+    vec3 microNormal = normalize(vec3(-gx * 4.2, -gy * 4.0, 1.0));
+    vec3 N = normalize(mix(bodyNormal, microNormal, mix(0.52, 0.72, uDrapeWeight) * fgCore));
 
-    // Interactive key-light vector driven by uLightPos (draggable in Move-Light mode)
     vec3 L = normalize(vec3((uLightPos.x - p.x) * 1.65, (uLightPos.y - p.y) * 1.35, 0.62));
     vec3 V = vec3(0.0, 0.0, 1.0);
     vec3 H = normalize(L + V);
 
     float ndotl = max(dot(N, L), 0.0);
-    float spec = pow(max(dot(N, H), 0.0), mix(18.0, 46.0, uFabricSheen)) * (0.08 + uFabricSheen * 0.16) * depth;
-    // Soft Fresnel grazing catch-light along fabric folds & silhouette edge (elevates silk, velvet & jacquard)
-    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.3) * (0.04 + uFabricSheen * 0.075) * garmentBody;
-    float contourRim = smoothstep(0.24, 0.66, depth) * (1.0 - smoothstep(0.68, 0.96, depth)) * smoothstep(0.12, 0.25, p.y);
-    float plinthBounce = smoothstep(0.32, 0.08, p.y) * depth;
+    float ndoth = max(dot(N, H), 0.0);
+    float ndotv = max(dot(N, V), 0.0);
     float lum = luma(col);
 
-    // Subtle interactive key-light directional shading lift
-    float lightFalloff = exp(-distance(p, uLightPos) * 1.35);
-    float keyLift = mix(0.92, 1.11, ndotl * 0.65 + lightFalloff * 0.35);
+    float spec = pow(ndoth, mix(18.0, 46.0, uFabricSheen)) * (0.075 + uFabricSheen * 0.15) * fgCore;
+    float warmHardwareCue = smoothstep(0.04, 0.24, col.r - col.b) * smoothstep(0.28, 0.78, lum);
+    float glintCarrier = clamp(smoothstep(0.012, 0.085, gradMag) * 0.75 + warmHardwareCue * 0.65, 0.0, 1.0);
+    float metalGlint = pow(ndoth, 74.0) * uMetallicFactor * glintCarrier * garmentMask * 0.40;
 
-    if (uLightMode < 0.5) {
-      // 0: Daylight Salon — crisp balanced natural light + tactile fabric specular glints & studio rim separation
-      vec3 lit = col * mix(1.0, keyLift, 0.46 * depth);
-      lit += vec3(1.0, 0.99, 0.96) * (spec * 0.74 + fresnel * 0.90 + contourRim * 0.032);
-      lit += vec3(0.98, 0.95, 0.89) * plinthBounce * 0.025;
-      return filmicRollOff(lit);
-    } else if (uLightMode < 1.5) {
-      // 1: Golden Hour — 3600K sun + diagonal architectural Venetian window-blind sunbeams + warm stone bounce
-      float diag = (p.x * 0.85 + p.y * 0.62) * 9.5 + (uLightPos.x - 0.5) * 2.4 + uYaw * 0.7;
-      float blinds = smoothstep(0.15, 0.85, sin(diag) * 0.5 + 0.5);
-      float sunBeam = mix(0.84, 1.19, blinds * smoothstep(0.05, 0.95, p.x + 0.25));
-      vec3 warm = col * vec3(1.09, 0.99, 0.86) * sunBeam * mix(0.95, keyLift, 0.5);
-      warm += vec3(1.0, 0.82, 0.54) * (spec * 1.15 + fresnel * 0.65);
-      float rim = smoothstep(0.32, 0.85, depth) * exp(-pow((p.x - 0.36) / 0.14, 2.0)) * 0.10;
-      warm += vec3(1.0, 0.76, 0.44) * (rim + contourRim * 0.05 + plinthBounce * 0.045);
-      return filmicRollOff(warm);
-    } else if (uLightMode < 2.5) {
-      // 2: Runway Dark — sculpted gallery spotlight anchored to interactive key light + crisp contour separation
-      float spotDist = length((p - vec2(mix(0.5, uLightPos.x, 0.55), mix(0.56, uLightPos.y, 0.35))) * vec2(1.42, 0.92));
-      float spot = smoothstep(0.88, 0.14, spotDist);
-      float figureLift = mix(0.20, 1.10, clamp(spot * 0.88 + depth * 0.32, 0.0, 1.0));
-      vec3 moody = col * figureLift * mix(0.94, keyLift, 0.55);
-      moody = mix(vec3(0.032, 0.036, 0.046), moody, 0.94);
-      moody += vec3(0.88, 0.92, 1.0) * (spec * 1.38 + fresnel * 0.95 + contourRim * 0.065 + smoothstep(0.45, 0.92, depth) * smoothstep(0.30, 0.85, lum) * 0.055);
-      moody += vec3(0.78, 0.74, 0.66) * plinthBounce * 0.035;
-      return filmicRollOff(moody);
-    } else {
-      // 3: Tokyo Rainy Night — deep indigo ambiance + dual amber/cyan directional rim & normal specular
-      vec3 nightBase = col * vec3(0.56, 0.64, 0.84) * mix(0.44, 1.06, depth) * mix(0.95, keyLift, 0.5);
-      float leftRim = smoothstep(0.35, 0.88, depth) * smoothstep(0.60, 0.34, p.x);
-      float rightRim = smoothstep(0.35, 0.88, depth) * smoothstep(0.40, 0.66, p.x);
-      nightBase += vec3(1.0, 0.62, 0.34) * (leftRim * (0.11 + lum * 0.10) + contourRim * smoothstep(0.55, 0.35, p.x) * 0.07);
-      nightBase += vec3(0.28, 0.74, 1.0) * (rightRim * (0.11 + lum * 0.09) + contourRim * smoothstep(0.45, 0.65, p.x) * 0.07);
-      nightBase += vec3(0.65, 0.82, 1.0) * (spec * 1.25 + fresnel * 0.75);
-      float bgOnly = 1.0 - smoothstep(0.15, 0.5, depth);
-      float bokeh = smoothstep(0.86, 0.98, sin(p.x * 19.0 + uTime * 0.35) * cos(p.y * 14.0 - uTime * 0.25));
-      nightBase += vec3(0.85, 0.68, 0.52) * bokeh * bgOnly * 0.13;
-      return filmicRollOff(nightBase);
+    float grazingDiffuse = pow(1.0 - ndotv, 1.8) * ndotl * uMatteRoughness * garmentMask;
+    float matteVelvetLift = grazingDiffuse * 0.08;
+    float matteCreaseDepth = smoothstep(0.018, 0.11, gradMag) * (1.0 - ndotl) * uMatteRoughness * garmentMask * 0.085;
+
+    float foldCrease = clamp(luma(blur4) - lum, 0.0, 0.22);
+    float drapeAO = 1.0 - foldCrease * (1.10 + uDrapeWeight * 1.30) * garmentMask;
+    float directionalFold = clamp((-gx * L.x - gy * L.y) * 3.2, -0.16, 0.22) * uDrapeWeight * garmentMask;
+    float drapeShade = clamp(drapeAO + directionalFold * 0.52 - matteCreaseDepth, 0.78, 1.16);
+
+    float fresnel = pow(1.0 - ndotv, 2.3) * (0.035 + uFabricSheen * 0.07) * garmentMask;
+    float edgeRim = smoothstep(0.15, 0.85, fgAlpha) * (1.0 - fgCore) * smoothstep(0.12, 0.24, p.y);
+    float plinthBounce = smoothstep(0.28, 0.09, p.y) * fgAlpha;
+
+    float lightFalloff = exp(-distance(p, uLightPos) * 1.35);
+    float keyLift = mix(0.93, 1.10, ndotl * 0.65 + lightFalloff * 0.35);
+
+    vec3 shapedCol = col * mix(1.0, drapeShade, garmentMask);
+    shapedCol += col * matteVelvetLift;
+
+    vec3 acc = vec3(0.0);
+
+    // 0: Daylight Salon
+    if (uMoodWeights.x > 0.001) {
+      vec3 lit = shapedCol * mix(1.0, keyLift, 0.42 * fgCore);
+      lit += vec3(1.0, 0.99, 0.96) * (spec * 0.72 + fresnel * 0.88 + edgeRim * 0.022);
+      lit += mix(vec3(1.0, 0.96, 0.88), vec3(0.95, 0.85, 0.62), warmHardwareCue) * metalGlint * 0.82;
+      lit += vec3(0.96, 0.93, 0.88) * plinthBounce * 0.025;
+      acc += lit * uMoodWeights.x;
     }
+
+    // 1: Golden Hour
+    if (uMoodWeights.y > 0.001) {
+      float diag = (p.x * 0.76 + p.y * 0.58) * 6.8 + (uLightPos.x - 0.5) * 1.9;
+      float blinds = smoothstep(0.10, 0.90, sin(diag) * 0.5 + 0.5);
+      float sunBeam = mix(0.88, 1.15, blinds * smoothstep(0.08, 0.92, p.x + 0.22));
+      vec3 warm = shapedCol * vec3(1.08, 0.985, 0.865) * sunBeam * mix(0.94, keyLift, 0.48);
+      warm += vec3(1.0, 0.82, 0.54) * (spec * 1.12 + fresnel * 0.72);
+      warm += vec3(1.0, 0.86, 0.52) * metalGlint * (1.20 + blinds * 0.30);
+      warm += vec3(1.0, 0.78, 0.46) * (edgeRim * 0.052 + plinthBounce * 0.044);
+      acc += warm * uMoodWeights.y;
+    }
+
+    // 2: Runway Dark
+    if (uMoodWeights.z > 0.001) {
+      float spotDist = length((p - vec2(mix(0.5, uLightPos.x, 0.45), mix(0.56, uLightPos.y, 0.32))) * vec2(1.38, 0.92));
+      float spot = smoothstep(0.92, 0.14, spotDist);
+      float figureLift = mix(0.58, 1.09, clamp(spot * 0.82 + 0.24, 0.0, 1.0));
+      vec3 moody = shapedCol * figureLift * mix(0.94, keyLift, 0.54);
+      moody += vec3(0.86, 0.91, 1.0) * (spec * 1.35 + fresnel * 0.96 + edgeRim * 0.068);
+      moody += mix(vec3(0.92, 0.95, 1.0), vec3(1.0, 0.86, 0.56), warmHardwareCue) * metalGlint * 1.38;
+      moody += vec3(0.76, 0.74, 0.70) * plinthBounce * 0.032;
+      acc += moody * uMoodWeights.z;
+    }
+
+    // 3: Tokyo Rainy Night
+    if (uMoodWeights.w > 0.001) {
+      vec3 nightBase = shapedCol * vec3(0.65, 0.73, 0.90) * mix(0.92, keyLift, 0.52);
+      float leftRim = smoothstep(0.58, 0.34, p.x);
+      float rightRim = smoothstep(0.42, 0.66, p.x);
+      nightBase += vec3(1.0, 0.62, 0.34) * (leftRim * (0.088 + lum * 0.085) + edgeRim * leftRim * 0.085);
+      nightBase += vec3(0.28, 0.76, 1.0) * (rightRim * (0.088 + lum * 0.085) + edgeRim * rightRim * 0.085);
+      nightBase += vec3(0.65, 0.82, 1.0) * (spec * 1.24 + fresnel * 0.84);
+      nightBase += mix(vec3(0.45, 0.82, 1.0), vec3(1.0, 0.74, 0.42), step(p.x, 0.5)) * metalGlint * 1.48;
+      acc += nightBase * uMoodWeights.w;
+    }
+
+    return filmicRollOff(acc);
   }
 
   vec3 renderMirrorAt(vec2 screenUv, float viewAspect, bool highDetail) {
@@ -423,38 +751,32 @@ const FRAGMENT_SHADER = `
       centered.y *= uImageAspect / viewAspect;
     }
 
-    // Apply free drag-to-move panning & continuous zoom
-    float effectiveZoom = uZoom * 1.03;
+    float effectiveZoom = uZoom * 1.02;
     vec2 baseUv = (centered - uPan) / effectiveZoom + vec2(0.5, 0.5);
 
     if (baseUv.x < 0.0 || baseUv.x > 1.0 || baseUv.y < 0.0 || baseUv.y > 1.0) {
-      vec3 frameBg = uLightMode > 1.5 ? vec3(0.08, 0.085, 0.10) : vec3(0.89, 0.88, 0.85);
-      float edgeDist = max(max(-baseUv.x, baseUv.x - 1.0), max(-baseUv.y, baseUv.y - 1.0));
-      float shadow = exp(-edgeDist * 45.0) * 0.15;
-      return frameBg - shadow;
+      vec2 extUv = clamp(baseUv, vec2(0.002), vec2(0.998));
+      return renderImmersiveStudioBackdrop(baseUv, extUv, 0.0) * (1.0 - smoothstep(0.0, 0.28, length(baseUv - extUv)) * 0.06);
     }
 
-    // 1. Body proportion calibration warp
+    // 1. Body proportion calibration (strictly identity at default measurements)
     vec2 calUv = applyBodyCalibration(baseUv);
 
-    // 2. Real-time volumetric 2.5D/3D depth parallax (per-frame continuous local yaw + pitch + hover + breathing)
-    float depth = bodyDepthField(calUv);
-    float localY = uHasAngles < 0.5 ? uYaw : uLocalYaw;
-    float parallaxGain = uHasAngles < 0.5 ? 0.044 : 0.036;
-    vec2 dragParallax = vec2(localY * parallaxGain, uPitch * 0.024) * (depth - 0.32);
-    vec2 hoverParallax = uHoverTilt * (depth - 0.35) * vec2(0.014, 0.009);
-    // Subtle natural breathing micro-cadence on upper torso
-    float breath = sin(uTime * 1.35) * 0.0018 * exp(-pow((calUv.y - 0.63) / 0.14, 2.0)) * depth;
+    // 2. Exact collinearity-preserving 3x3 projective perspective matrix on foreground plane!
+    //    Straight coat lapels & facial proportions stay 100% straight while orbiting smoothly in 2.5D.
+    vec2 fgUv = applyProjectiveMat(uFgPerspMat, calUv);
 
-    vec2 sampleUv = clamp(calUv + dragParallax + hoverParallax + vec2(0.0, breath), vec2(0.002), vec2(0.998));
+    // Sample current neural-matted subject
+    vec4 currSubj = sampleTurntableSubject(fgUv);
+    vec4 prevSubj = sampleSubjectTex(uTexPrev, uMaskPrev, fgUv, uUseNativeAlphaPrev);
 
-    vec3 colCurr = sampleTurntable(sampleUv, depth);
-    vec3 colPrev = texture2D(uTexPrev, sampleUv).rgb;
+    vec3 colCurr = currSubj.rgb;
+    float alphaCurr = currSubj.a;
 
-    // 3. Dual-zone chromatic-locked custom scanned & mix-and-match fabric transfer
+    // 3. Dual-zone chromatic-locked custom fabric transfer strictly inside foreground subject
     vec3 origCurr = colCurr;
-    if (uTintZone > 0.5) {
-      float zMask = garmentZoneMaskFor(sampleUv, origCurr, uTintZone, uSourceColor);
+    if (uTintZone > 0.5 && alphaCurr > 0.05) {
+      float zMask = garmentZoneMaskFor(fgUv, origCurr, uTintZone, uSourceColor, alphaCurr);
       if (zMask > 0.01) {
         float lum = luma(origCurr);
         float srcLum = max(0.14, luma(uSourceColor));
@@ -462,7 +784,7 @@ const FRAGMENT_SHADER = `
 
         vec3 targetFabric = uTintColor;
         if (uHasSwatch > 0.5) {
-          vec2 tileUv = fract(sampleUv * vec2(7.0, 9.0));
+          vec2 tileUv = fract(fgUv * vec2(7.0, 9.0));
           vec3 swatchSample = texture2D(uSwatchTex, tileUv).rgb;
           targetFabric = mix(uTintColor, swatchSample, 0.74);
         }
@@ -470,8 +792,8 @@ const FRAGMENT_SHADER = `
         colCurr = mix(colCurr, draped, zMask * 0.94);
       }
     }
-    if (uTintZone2 > 0.5) {
-      float zMask2 = garmentZoneMaskFor(sampleUv, origCurr, uTintZone2, uSourceColor2);
+    if (uTintZone2 > 0.5 && alphaCurr > 0.05) {
+      float zMask2 = garmentZoneMaskFor(fgUv, origCurr, uTintZone2, uSourceColor2, alphaCurr);
       if (zMask2 > 0.01) {
         float lum = luma(origCurr);
         float srcLum = max(0.14, luma(uSourceColor2));
@@ -479,7 +801,7 @@ const FRAGMENT_SHADER = `
 
         vec3 targetFabric2 = uTintColor2;
         if (uHasSwatch2 > 0.5) {
-          vec2 tileUv = fract(sampleUv * vec2(7.0, 9.0));
+          vec2 tileUv = fract(fgUv * vec2(7.0, 9.0));
           vec3 swatchSample2 = texture2D(uSwatchTex2, tileUv).rgb;
           targetFabric2 = mix(uTintColor2, swatchSample2, 0.74);
         }
@@ -489,41 +811,72 @@ const FRAGMENT_SHADER = `
     }
 
     // 3.5 Live virtual-self skin tone & hair hue grading
-    colCurr = applyVirtualSelfGrading(colCurr, sampleUv);
-
-    // 4. Optical dressing scan-curtain wipe OR Before/After Split Comparison
-    vec3 finalCol = colCurr;
-    if (uSplitMode > 0.5) {
-      finalCol = screenUv.x < uSplitX ? colPrev : colCurr;
-      float lineDist = abs(screenUv.x - uSplitX);
-      if (lineDist < 0.0022) {
-        finalCol = mix(finalCol, vec3(0.96, 0.94, 0.89), 0.92);
-      }
-    } else if (uScanProgress < 0.999) {
-      // Silky editorial crossfade blended with a soft vertical champagne-gold light veil
-      float ease = uScanProgress * uScanProgress * (3.0 - 2.0 * uScanProgress);
-      float beamY = 1.08 - ease * 1.16;
-      float veil = smoothstep(beamY - 0.22, beamY + 0.22, sampleUv.y);
-      float blendFactor = clamp(mix(ease, veil, 0.58), 0.0, 1.0);
-      finalCol = mix(colPrev, colCurr, blendFactor);
-      float hairline = exp(-abs(sampleUv.y - beamY) * 58.0) * sin(uScanProgress * 3.14159);
-      finalCol += vec3(0.88, 0.80, 0.62) * hairline * 0.28;
+    if (alphaCurr > 0.05) {
+      colCurr = applyVirtualSelfGrading(colCurr, fgUv, alphaCurr);
     }
 
-    // 5. Real-time Sobel Normal-Map Relighting & Studio Atmosphere
-    vec2 texel = highDetail ? vec2(0.0011, 0.0014) : vec2(0.0018, 0.0022);
-    return applyMicroReliefRelighting(finalCol, sampleUv, depth, texel);
+    // 4. Outfit Crossfade / Split Comparison ONLY on the foreground subject
+    vec3 subjCol = colCurr;
+    float fgAlpha = alphaCurr;
+    float veilGlow = 0.0;
+
+    if (uSplitMode > 0.5) {
+      if (screenUv.x < uSplitX) {
+        subjCol = prevSubj.rgb;
+        fgAlpha = prevSubj.a;
+      }
+    } else if (uScanProgress < 0.999) {
+      float ease = uScanProgress * uScanProgress * (3.0 - 2.0 * uScanProgress);
+      float beamY = 1.06 - ease * 1.12;
+      float veil = smoothstep(beamY - 0.22, beamY + 0.22, fgUv.y);
+      float blendFactor = clamp(mix(ease, veil, 0.56), 0.0, 1.0);
+      vec3 premul = mix(prevSubj.rgb * prevSubj.a, colCurr * alphaCurr, blendFactor);
+      fgAlpha = mix(prevSubj.a, alphaCurr, blendFactor);
+      subjCol = fgAlpha > 0.001 ? premul / fgAlpha : colCurr;
+      veilGlow = exp(-abs(fgUv.y - beamY) * 58.0) * sin(uScanProgress * 3.14159) * fgAlpha;
+    }
+
+    // 5. Render Immersive Multi-Plane Studio Backdrop (DoF bokeh + mood gradients + live shoe shadow!)
+    vec3 studioBg = renderImmersiveStudioBackdrop(baseUv, fgUv, fgAlpha);
+
+    // 6. Relight foreground model + garments seamlessly matching real-time mood weights
+    vec3 composed = studioBg;
+    if (fgAlpha > 0.004) {
+      vec2 texel = highDetail ? vec2(0.0012, 0.0015) : vec2(0.0018, 0.0022);
+      float fgCore = 1.0;
+      vec3 litSubject = relightForegroundSubject(subjCol, fgUv, fgAlpha, texel, fgCore);
+      litSubject += vec3(0.88, 0.80, 0.62) * veilGlow * 0.26;
+
+      // Dark-stage edge decontamination on semi-transparent anti-alias hair/shoulder boundary
+      float darkFactor = clamp(uMoodWeights.z + uMoodWeights.w, 0.0, 1.0);
+      float fringe = fgAlpha * (1.0 - fgCore);
+      if (darkFactor > 0.05 && fringe > 0.01) {
+        float brightFringe = smoothstep(0.44, 0.80, luma(litSubject)) * fringe;
+        litSubject = mix(litSubject, studioBg * 1.15, brightFringe * 0.64 * darkFactor);
+      }
+
+      composed = mix(studioBg, litSubject, fgAlpha);
+    }
+
+    // Crisp hairline divider in Before/After Split Comparison mode
+    if (uSplitMode > 0.5) {
+      float lineDist = abs(screenUv.x - uSplitX);
+      if (lineDist < 0.0022) {
+        composed = mix(composed, vec3(0.96, 0.94, 0.89), 0.92);
+      }
+    }
+
+    return composed;
   }
 
   void main() {
     float viewAspect = uResolution.x / max(1.0, uResolution.y);
     vec3 finalCol = renderMirrorAt(vUv, viewAspect, true);
 
-    // Subtle photographic corner vignette for Leica lens polish
-    float vig = 1.0 - smoothstep(0.65, 1.28, length((vUv - 0.5) * 1.32)) * 0.12;
+    float vig = 1.0 - smoothstep(0.66, 1.34, length((vUv - 0.5) * 1.28)) * 0.11;
     finalCol *= vig;
 
-    // 6. True Optical 2.4x Fabric Macro Loupe rendered directly in WebGL
+    // True Optical 2.4x Fabric Macro Loupe rendered directly in WebGL
     if (uLoupe.z > 0.5) {
       vec2 delta = (vUv - uLoupe.xy) * vec2(viewAspect, 1.0);
       float dist = length(delta);
@@ -578,7 +931,6 @@ export const SpatialMirrorStage = forwardRef<
   const [webglFallback, setWebglFallback] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
 
-  // Throttled HUD readout synced from live camera refs (never updated at 60Hz!)
   const [hudView, setHudView] = useState<MirrorViewState>(INITIAL_MIRROR_VIEW);
 
   const [loupePos, setLoupePos] = useState<{ x: number; y: number; visible: boolean }>({
@@ -609,10 +961,18 @@ export const SpatialMirrorStage = forwardRef<
   const cameraRef = useRef<THREE.OrthographicCamera | null>(null);
   const uniformsRef = useRef<Record<string, THREE.IUniform> | null>(null);
   const textureLoaderRef = useRef<THREE.TextureLoader | null>(null);
-  const textureCacheRef = useRef<Map<string, THREE.Texture>>(new Map());
-  const pendingLoadsRef = useRef<Map<string, Array<(tex: THREE.Texture) => void>>>(new Map());
-  const turntableFramesRef = useRef<THREE.Texture[]>([]);
+  const assetCacheRef = useRef<Map<string, CachedMirrorAsset>>(new Map());
+  const swatchCacheRef = useRef<Map<string, THREE.Texture>>(new Map());
+  const pendingLoadsRef = useRef<Map<string, Array<(asset: CachedMirrorAsset) => void>>>(
+    new Map(),
+  );
+  const turntableFramesRef = useRef<CachedMirrorAsset[]>([]);
+  const lastPrimaryIdxRef = useRef<number>(-1);
+  const presetJumpTargetIdxRef = useRef<number | null>(null);
+  const angleFadeRef = useRef<number>(1.0);
   const angularSpeedRef = useRef(0);
+  const moodWeightsRef = useRef<LightingMoodWeights>([1, 0, 0, 0]);
+  const targetMoodIdxRef = useRef<number>(moodIndexFromId(lightingMood));
   const currentUrlRef = useRef<string>('');
   const requestRenderRef = useRef<() => void>(() => {});
   const isSoftwareGlRef = useRef(false);
@@ -661,50 +1021,109 @@ export const SpatialMirrorStage = forwardRef<
     },
   }));
 
-  // Deduplicated texture loader with GPU cache so rapid outfit clicks never duplicate or stall
-  const loadMirrorTexture = (url: string, onLoaded?: (tex: THREE.Texture) => void) => {
-    const cached = textureCacheRef.current.get(url);
+  // Deduplicated neural cutout loader with immediate GPU pre-upload (zero CPU matting for built-in looks!)
+  const loadMirrorAsset = (
+    originalUrl: string,
+    onLoaded?: (asset: CachedMirrorAsset) => void,
+  ) => {
+    const cached = assetCacheRef.current.get(originalUrl);
     if (cached) {
       onLoaded?.(cached);
       return;
     }
-    const existingPending = pendingLoadsRef.current.get(url);
+    const existingPending = pendingLoadsRef.current.get(originalUrl);
     if (existingPending) {
       if (onLoaded) existingPending.push(onLoaded);
       return;
     }
-    const callbacks: Array<(tex: THREE.Texture) => void> = onLoaded ? [onLoaded] : [];
-    pendingLoadsRef.current.set(url, callbacks);
+    const callbacks: Array<(asset: CachedMirrorAsset) => void> = onLoaded ? [onLoaded] : [];
+    pendingLoadsRef.current.set(originalUrl, callbacks);
 
     if (!textureLoaderRef.current) {
       textureLoaderRef.current = new THREE.TextureLoader();
     }
+
+    const { url: resolvedUrl, hasNativeAlpha } = resolveMirrorCutoutUrl(originalUrl);
+
     textureLoaderRef.current.load(
-      url,
+      resolvedUrl,
       (tex) => {
         tex.colorSpace = THREE.NoColorSpace;
         tex.minFilter = THREE.LinearFilter;
         tex.magFilter = THREE.LinearFilter;
         tex.generateMipmaps = false;
+
         const renderer = rendererRef.current;
         if (renderer) {
           tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
         }
-        textureCacheRef.current.set(url, tex);
-        const queued = pendingLoadsRef.current.get(url) ?? [];
-        pendingLoadsRef.current.delete(url);
+
+        let maskTex: THREE.DataTexture | null = null;
+        if (!hasNativeAlpha) {
+          // Graceful runtime matting fallback only for non-precomputed custom photos
+          try {
+            const matte = extractMatteFromImage(tex.image as HTMLImageElement, 224, 298);
+            maskTex = new THREE.DataTexture(
+              matte.data,
+              matte.width,
+              matte.height,
+              THREE.RGBAFormat,
+            );
+            maskTex.flipY = true;
+            maskTex.colorSpace = THREE.NoColorSpace;
+            maskTex.minFilter = THREE.LinearFilter;
+            maskTex.magFilter = THREE.LinearFilter;
+            maskTex.generateMipmaps = false;
+            maskTex.needsUpdate = true;
+          } catch {
+            maskTex = null;
+          }
+        }
+
+        // Pre-upload to GPU VRAM immediately so rotating angles NEVER stalls a frame
+        if (renderer && !isSoftwareGlRef.current) {
+          renderer.initTexture(tex);
+          if (maskTex) renderer.initTexture(maskTex);
+        }
+
+        const asset: CachedMirrorAsset = { tex, maskTex, hasNativeAlpha };
+        assetCacheRef.current.set(originalUrl, asset);
+        const queued = pendingLoadsRef.current.get(originalUrl) ?? [];
+        pendingLoadsRef.current.delete(originalUrl);
         for (const cb of queued) {
-          cb(tex);
+          cb(asset);
         }
       },
       undefined,
       () => {
-        pendingLoadsRef.current.delete(url);
+        pendingLoadsRef.current.delete(originalUrl);
       },
     );
   };
 
-  // 1. Mount Three.js WebGL 2.5D/3D Mirror Pipeline ONCE + Preload all studio assets
+  // Dedicated swatch loader
+  const loadSwatchTexture = (url: string, onLoaded: (tex: THREE.Texture) => void) => {
+    const cached = swatchCacheRef.current.get(url);
+    if (cached) {
+      onLoaded(cached);
+      return;
+    }
+    if (!textureLoaderRef.current) {
+      textureLoaderRef.current = new THREE.TextureLoader();
+    }
+    textureLoaderRef.current.load(url, (tex) => {
+      tex.colorSpace = THREE.NoColorSpace;
+      tex.minFilter = THREE.LinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.generateMipmaps = false;
+      swatchCacheRef.current.set(url, tex);
+      onLoaded(tex);
+    });
+  };
+
+  // 1. Mount Three.js WebGL 2.5D Mirror Pipeline ONCE + Staggered Preload of Cutouts
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
@@ -762,26 +1181,54 @@ export const SpatialMirrorStage = forwardRef<
     const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     cameraRef.current = camera;
 
-    const placeholderData = new Uint8Array([229, 227, 221, 255]);
-    const placeholderTex = new THREE.DataTexture(placeholderData, 1, 1);
+    const placeholderData = new Uint8Array([229, 227, 221, 0]);
+    const placeholderTex = new THREE.DataTexture(placeholderData, 1, 1, THREE.RGBAFormat);
     placeholderTex.colorSpace = THREE.NoColorSpace;
     placeholderTex.needsUpdate = true;
 
+    const emptyMaskData = new Uint8Array([0, 0, 0, 255]);
+    const emptyMaskTex = new THREE.DataTexture(emptyMaskData, 1, 1, THREE.RGBAFormat);
+    emptyMaskTex.colorSpace = THREE.NoColorSpace;
+    emptyMaskTex.needsUpdate = true;
+
+    // Pre-allocated zero-GC 3x3 projective homography matrices for 3-plane 2.5D spatial parallax
+    const fgPerspMat = new THREE.Matrix3();
+    const midPerspMat = new THREE.Matrix3();
+    const farPerspMat = new THREE.Matrix3();
+    const initMoodIdx = targetMoodIdxRef.current;
+    moodWeightsRef.current = [
+      initMoodIdx === 0 ? 1 : 0,
+      initMoodIdx === 1 ? 1 : 0,
+      initMoodIdx === 2 ? 1 : 0,
+      initMoodIdx === 3 ? 1 : 0,
+    ];
+
     const uniforms: Record<string, THREE.IUniform> = {
       uTexCurr: { value: placeholderTex },
+      uMaskCurr: { value: emptyMaskTex },
       uTexAdj: { value: placeholderTex },
+      uMaskAdj: { value: emptyMaskTex },
+      uTexFadeFrom: { value: placeholderTex },
+      uMaskFadeFrom: { value: emptyMaskTex },
       uTexPrev: { value: placeholderTex },
+      uMaskPrev: { value: emptyMaskTex },
       uSwatchTex: { value: placeholderTex },
       uSwatchTex2: { value: placeholderTex },
+      uUseNativeAlpha: { value: 1.0 },
+      uUseNativeAlphaPrev: { value: 1.0 },
       uHasAngles: { value: 0.0 },
       uHasSwatch: { value: 0.0 },
       uHasSwatch2: { value: 0.0 },
       uResolution: { value: new THREE.Vector2(initW, initH) },
       uImageAspect: { value: 0.75 },
+      uFgPerspMat: { value: fgPerspMat },
+      uMidPerspMat: { value: midPerspMat },
+      uFarPerspMat: { value: farPerspMat },
       uYaw: { value: 0.0 },
       uLocalYaw: { value: 0.0 },
       uHandoffMix: { value: 0.0 },
       uHandoffDir: { value: 1.0 },
+      uAngleFade: { value: 1.0 },
       uAngularVel: { value: 0.0 },
       uPitch: { value: 0.0 },
       uHoverTilt: { value: new THREE.Vector2(0, 0) },
@@ -789,7 +1236,14 @@ export const SpatialMirrorStage = forwardRef<
       uZoom: { value: 1.0 },
       uTime: { value: 0.0 },
       uLightPos: { value: new THREE.Vector2(INITIAL_MIRROR_VIEW.lightX, INITIAL_MIRROR_VIEW.lightY) },
-      uLightMode: { value: 0.0 },
+      uMoodWeights: {
+        value: new THREE.Vector4(
+          moodWeightsRef.current[0],
+          moodWeightsRef.current[1],
+          moodWeightsRef.current[2],
+          moodWeightsRef.current[3],
+        ),
+      },
       uScanProgress: { value: 1.0 },
       uSplitMode: { value: 0.0 },
       uSplitX: { value: 0.5 },
@@ -808,6 +1262,9 @@ export const SpatialMirrorStage = forwardRef<
       uOuterBottomY: { value: 0.425 },
       uFabricSheen: { value: 0.35 },
       uFabricType: { value: 0.0 },
+      uMetallicFactor: { value: 0.28 },
+      uMatteRoughness: { value: 0.68 },
+      uDrapeWeight: { value: 0.62 },
       uLoupe: { value: new THREE.Vector3(0.5, 0.5, 0.0) },
     };
     uniformsRef.current = uniforms;
@@ -827,20 +1284,30 @@ export const SpatialMirrorStage = forwardRef<
       renderer.compile(scene, camera);
     }
 
-    // Gentle low-priority preloader for front look photos ONLY so user clicks ALWAYS
-    // get 100% network + JPEG decode priority without queueing behind background loads.
+    // Staggered background preloader for lightweight 45KB WebP cutouts (front first, then all turntable angles)
     let preloadTimer = 0;
-    const frontUrls = MIRROR_LOOK_ASSETS.map((a) => a.imageUrl);
+    const allPreloadUrls = Array.from(
+      new Set([
+        ...MIRROR_LOOK_ASSETS.map((a) => a.imageUrl),
+        ...MIRROR_LOOK_ASSETS.flatMap((a) => a.turntableUrls ?? []),
+      ]),
+    );
     let preloadIdx = 0;
     const preloadNextBatch = () => {
-      if (unmounted || preloadIdx >= frontUrls.length) return;
-      const nextPreload = frontUrls[preloadIdx++];
-      if (nextPreload) loadMirrorTexture(nextPreload);
-      if (preloadIdx < frontUrls.length) {
-        preloadTimer = window.setTimeout(preloadNextBatch, 380);
+      if (unmounted || preloadIdx >= allPreloadUrls.length) return;
+      if (dragStateRef.current.active) {
+        preloadTimer = window.setTimeout(preloadNextBatch, 220);
+        return;
+      }
+      const nextPreload = allPreloadUrls[preloadIdx++];
+      if (nextPreload && !assetCacheRef.current.has(nextPreload)) {
+        loadMirrorAsset(nextPreload);
+      }
+      if (preloadIdx < allPreloadUrls.length) {
+        preloadTimer = window.setTimeout(preloadNextBatch, 140);
       }
     };
-    preloadTimer = window.setTimeout(preloadNextBatch, 1000);
+    preloadTimer = window.setTimeout(preloadNextBatch, 650);
 
     let frameId = 0;
     let renderBusy = false;
@@ -851,7 +1318,7 @@ export const SpatialMirrorStage = forwardRef<
     function afterDraw(cb: () => void) {
       const gl = renderer.getContext() as WebGL2RenderingContext;
       if (!gl || typeof gl.fenceSync !== 'function') {
-        frameId = window.setTimeout(cb, 24);
+        frameId = window.setTimeout(cb, 8);
         return;
       }
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -866,7 +1333,7 @@ export const SpatialMirrorStage = forwardRef<
           frameId = window.setTimeout(poll, 4);
         } else {
           if (sync) gl.deleteSync(sync);
-          frameId = window.setTimeout(cb, 24);
+          frameId = window.setTimeout(cb, 8);
         }
       };
       frameId = window.setTimeout(poll, 4);
@@ -888,7 +1355,6 @@ export const SpatialMirrorStage = forwardRef<
         let needsMore = false;
         uniforms.uTime.value = (uniforms.uTime.value as number) + dt;
 
-        // Showroom auto-turn gentle pendulum showcase (auto-yields when user grabs/drags)
         if (autoTurnRef.current && !dragStateRef.current.active) {
           autoTurnTimeRef.current += dt;
           targetViewRef.current = {
@@ -899,7 +1365,6 @@ export const SpatialMirrorStage = forwardRef<
           syncHudThrottled(false);
         }
 
-        // Physical flick drag momentum glide after releasing pointer
         if (momentumActiveRef.current && !dragStateRef.current.active) {
           const res = stepMomentum(targetViewRef.current, velocityRef.current, dt);
           targetViewRef.current = res.state;
@@ -909,7 +1374,6 @@ export const SpatialMirrorStage = forwardRef<
             needsMore = true;
             syncHudThrottled(false);
           } else {
-            // Settle cleanly off exact frame-switch seam when glide stops
             const frames = turntableFramesRef.current;
             const settledYaw = settleTurntableYaw(
               targetViewRef.current.yaw,
@@ -924,8 +1388,8 @@ export const SpatialMirrorStage = forwardRef<
           }
         }
 
-        // Silky critically-damped spring interpolation (snappy on software GL)
-        const alpha = isSoftwareGl ? 0.62 : 1 - Math.exp(-11.5 * dt);
+        // Responsive critically-damped spring interpolation
+        const alpha = isSoftwareGl ? 0.72 : 1 - Math.exp(-15.0 * dt);
         const cur = currentViewRef.current;
         const tgt = targetViewRef.current;
         const prevYaw = cur.yaw;
@@ -933,7 +1397,7 @@ export const SpatialMirrorStage = forwardRef<
         const dampProp = (key: keyof MirrorViewState) => {
           const next = cur[key] + (tgt[key] - cur[key]) * alpha;
           cur[key] = next;
-          if (Math.abs(tgt[key] - next) > 0.002) {
+          if (Math.abs(tgt[key] - next) > 0.0018) {
             needsMore = true;
           } else {
             cur[key] = tgt[key];
@@ -948,39 +1412,78 @@ export const SpatialMirrorStage = forwardRef<
         dampProp('lightX');
         dampProp('lightY');
 
-        // Smooth instantaneous angular speed; decays cleanly to 0 at rest so handoffMix -> 0 (zero ghosting!)
+        // Smooth angular speed; snaps cleanly to 0 as soon as spring converges -> ZERO ghosting!
+        const yawRemaining = Math.abs(tgt.yaw - cur.yaw);
         const instAngularSpeed = Math.abs(cur.yaw - prevYaw) / dt;
-        const velDecay = isSoftwareGl ? 0.35 : Math.exp(-14 * dt);
+        const velDecay = isSoftwareGl ? 0.25 : Math.exp(-15 * dt);
         angularSpeedRef.current =
           angularSpeedRef.current * velDecay + instAngularSpeed * (1 - velDecay);
-        if (angularSpeedRef.current > 0.03) {
+        if (
+          !dragStateRef.current.active &&
+          !autoTurnRef.current &&
+          !momentumActiveRef.current &&
+          yawRemaining < 0.03
+        ) {
+          angularSpeedRef.current = 0;
+        } else if (angularSpeedRef.current > 0.025) {
           needsMore = true;
         } else {
           angularSpeedRef.current = 0;
         }
 
-        // Resolve active studio frame + optional velocity-gated optical-flow handoff
+        // Resolve active studio frame + zero-hitch direct preset glide OR continuous turntable handoff
         const frames = turntableFramesRef.current;
         const sample = resolveTurntableSample(
           cur.yaw,
           frames.length,
           angularSpeedRef.current,
         );
-        if (frames.length > 1) {
-          uniforms.uTexCurr.value = frames[sample.primaryIndex];
-          uniforms.uTexAdj.value = frames[sample.adjacentIndex];
-        }
-        uniforms.uYaw.value = cur.yaw;
-        uniforms.uLocalYaw.value = sample.localYaw;
-        uniforms.uHandoffMix.value = sample.handoffMix;
-        uniforms.uHandoffDir.value = sample.handoffDir;
-        uniforms.uAngularVel.value = angularSpeedRef.current;
-        uniforms.uPitch.value = cur.pitch;
-        (uniforms.uPan.value as THREE.Vector2).set(cur.panX, cur.panY);
-        uniforms.uZoom.value = cur.zoom;
-        (uniforms.uLightPos.value as THREE.Vector2).set(cur.lightX, cur.lightY);
+        let activePrimaryIdx = sample.primaryIndex;
+        let activeHandoffMix = sample.handoffMix;
 
-        // Passive hover tilt damping
+        if (frames.length > 1) {
+          // If jumping directly to a clicked preset angle, hold the exact destination frame
+          // during the single smooth glide so intermediate angles never pop or stutter mid-flight!
+          const jumpIdx = presetJumpTargetIdxRef.current;
+          if (jumpIdx !== null && jumpIdx >= 0 && jumpIdx < frames.length) {
+            activePrimaryIdx = jumpIdx;
+            activeHandoffMix = 0;
+            if (yawRemaining < 0.015 && angleFadeRef.current >= 0.995) {
+              presetJumpTargetIdxRef.current = null;
+            }
+          }
+
+          const nextPrimary = frames[activePrimaryIdx];
+          const nextAdj = frames[sample.adjacentIndex];
+
+          if (
+            lastPrimaryIdxRef.current >= 0 &&
+            lastPrimaryIdxRef.current !== activePrimaryIdx &&
+            lastPrimaryIdxRef.current < frames.length
+          ) {
+            const prevFrame = frames[lastPrimaryIdxRef.current];
+            if (prevFrame) {
+              uniforms.uTexFadeFrom.value = prevFrame.tex;
+              uniforms.uMaskFadeFrom.value = prevFrame.maskTex ?? emptyMaskTex;
+              angleFadeRef.current = isSoftwareGl ? 1.0 : 0.0;
+            }
+          }
+          lastPrimaryIdxRef.current = activePrimaryIdx;
+
+          uniforms.uTexCurr.value = nextPrimary.tex;
+          uniforms.uMaskCurr.value = nextPrimary.maskTex ?? emptyMaskTex;
+          uniforms.uTexAdj.value = nextAdj.tex;
+          uniforms.uMaskAdj.value = nextAdj.maskTex ?? emptyMaskTex;
+          uniforms.uUseNativeAlpha.value = nextPrimary.hasNativeAlpha ? 1.0 : 0.0;
+        }
+
+        if (angleFadeRef.current < 1.0) {
+          const fadeRate = presetJumpTargetIdxRef.current !== null ? 5.8 : 7.8;
+          angleFadeRef.current = Math.min(1.0, angleFadeRef.current + dt * fadeRate);
+          if (angleFadeRef.current < 1.0) needsMore = true;
+        }
+        uniforms.uAngleFade.value = angleFadeRef.current;
+
         const hAlpha = isSoftwareGl ? 0.55 : 1 - Math.exp(-10 * dt);
         currentHoverRef.current.x +=
           (targetHoverRef.current.x - currentHoverRef.current.x) * hAlpha;
@@ -997,11 +1500,81 @@ export const SpatialMirrorStage = forwardRef<
           needsMore = true;
         }
 
-        // Snappy optical scan-curtain transition (~210ms on real GPU; instant on software GL)
+        // Smooth 4-channel lightingMood real-time illumination & bokeh gradient morph
+        const moodStep = stepLightingMoodWeights(
+          moodWeightsRef.current,
+          targetMoodIdxRef.current,
+          dt,
+          isSoftwareGl,
+        );
+        moodWeightsRef.current = moodStep.weights;
+        (uniforms.uMoodWeights.value as THREE.Vector4).set(
+          moodStep.weights[0],
+          moodStep.weights[1],
+          moodStep.weights[2],
+          moodStep.weights[3],
+        );
+        if (!moodStep.settled) {
+          needsMore = true;
+        }
+
+        // Update exact collinearity-preserving 3x3 projective homography matrices (zero GC!)
+        const hx = currentHoverRef.current.x;
+        const hy = currentHoverRef.current.y;
+        const effectiveLocalYaw =
+          presetJumpTargetIdxRef.current !== null
+            ? (cur.yaw - tgt.yaw) * 0.45
+            : frames.length > 1
+              ? sample.localYaw
+              : cur.yaw;
+
+        // Plane 0 (Foreground Subject): gentle <= 4.2° projective yaw -> 100% straight lapels & face, silky 2.5D turn!
+        const fgYawRad = effectiveLocalYaw * 0.072 + hx * 0.022;
+        const fgPitchRad = cur.pitch * 0.042 + hy * 0.014;
+        fgPerspMat.fromArray(
+          computePerspectiveHomography3x3(fgYawRad, fgPitchRad, 4.2, -hx * 0.0035, -hy * 0.0022),
+        );
+
+        // Plane 1 (Mid Architectural Studio Wall & Defocused Window Arch): true inverse 2.5D orbit
+        const midYawRad = -cur.yaw * 0.21 - hx * 0.048;
+        const midPitchRad = -cur.pitch * 0.065 - hy * 0.022;
+        midPerspMat.fromArray(
+          computePerspectiveHomography3x3(
+            midYawRad,
+            midPitchRad,
+            2.7,
+            -cur.yaw * 0.062 - hx * 0.012,
+            -cur.pitch * 0.018 - hy * 0.006,
+          ),
+        );
+
+        // Plane 2 (Far Optical f/1.8 Bokeh & Skylight Atmosphere): deeper inverse parallax for rich spatial depth
+        const farYawRad = -cur.yaw * 0.30 - hx * 0.072;
+        const farPitchRad = -cur.pitch * 0.088 - hy * 0.030;
+        farPerspMat.fromArray(
+          computePerspectiveHomography3x3(
+            farYawRad,
+            farPitchRad,
+            2.25,
+            -cur.yaw * 0.108 - hx * 0.021,
+            -cur.pitch * 0.028 - hy * 0.010,
+          ),
+        );
+
+        uniforms.uYaw.value = cur.yaw;
+        uniforms.uLocalYaw.value = sample.localYaw;
+        uniforms.uHandoffMix.value = activeHandoffMix;
+        uniforms.uHandoffDir.value = sample.handoffDir;
+        uniforms.uAngularVel.value = angularSpeedRef.current;
+        uniforms.uPitch.value = cur.pitch;
+        (uniforms.uPan.value as THREE.Vector2).set(cur.panX, cur.panY);
+        uniforms.uZoom.value = cur.zoom;
+        (uniforms.uLightPos.value as THREE.Vector2).set(cur.lightX, cur.lightY);
+
         if (scanAnimRef.current.active) {
           scanAnimRef.current.progress = isSoftwareGl
             ? 1.0
-            : Math.min(1.0, scanAnimRef.current.progress + dt * 4.8);
+            : Math.min(1.0, scanAnimRef.current.progress + dt * 5.2);
           uniforms.uScanProgress.value = scanAnimRef.current.progress;
           if (scanAnimRef.current.progress >= 1.0) {
             scanAnimRef.current.active = false;
@@ -1047,19 +1620,25 @@ export const SpatialMirrorStage = forwardRef<
       resizeObserver.disconnect();
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
-      for (const tex of textureCacheRef.current.values()) {
+      for (const asset of assetCacheRef.current.values()) {
+        asset.tex.dispose();
+        asset.maskTex?.dispose();
+      }
+      assetCacheRef.current.clear();
+      for (const tex of swatchCacheRef.current.values()) {
         tex.dispose();
       }
-      textureCacheRef.current.clear();
+      swatchCacheRef.current.clear();
       pendingLoadsRef.current.clear();
       placeholderTex.dispose();
+      emptyMaskTex.dispose();
       geo.dispose();
       mat.dispose();
       renderer.dispose();
     };
   }, []);
 
-  // 2. Sync Front + Multi-Angle Turntable Textures + Chromatic Fabric Transfer
+  // 2. Sync Front + Multi-Angle Turntable Assets + Chromatic Fabric Transfer
   useEffect(() => {
     const uniforms = uniformsRef.current;
     if (!uniforms) return;
@@ -1069,25 +1648,33 @@ export const SpatialMirrorStage = forwardRef<
     const hasPreviousLook = currentUrlRef.current.length > 0;
     const isNewLook = hasPreviousLook && nextUrl !== currentUrlRef.current;
 
-    // Immediately clear stale turntable frames when switching to a different look
     if (isNewLook || activeTurntableUrls.length <= 1) {
-      turntableFramesRef.current = [];
-      uniforms.uHasAngles.value = 0.0;
+      lastPrimaryIdxRef.current = -1;
+      presetJumpTargetIdxRef.current = null;
+      angleFadeRef.current = 1.0;
+      uniforms.uAngleFade.value = 1.0;
     }
     if (isNewLook && activeTurntableUrls.length <= 1 && Math.abs(targetViewRef.current.yaw) > 0.04) {
       targetViewRef.current = { ...targetViewRef.current, yaw: 0 };
       syncHudThrottled(true);
     }
 
-    loadMirrorTexture(nextUrl, (tex) => {
+    loadMirrorAsset(nextUrl, (asset) => {
       if (cancelled) return;
       const u = uniformsRef.current;
       if (!u) return;
 
-      if (isNewLook && u.uTexCurr.value !== tex) {
+      if (isNewLook && u.uTexCurr.value !== asset.tex) {
         u.uTexPrev.value = u.uTexCurr.value;
-        u.uTexCurr.value = tex;
-        u.uTexAdj.value = tex;
+        u.uMaskPrev.value = u.uMaskCurr.value;
+        u.uUseNativeAlphaPrev.value = u.uUseNativeAlpha.value;
+        u.uTexCurr.value = asset.tex;
+        if (asset.maskTex) u.uMaskCurr.value = asset.maskTex;
+        u.uTexAdj.value = asset.tex;
+        if (asset.maskTex) u.uMaskAdj.value = asset.maskTex;
+        u.uTexFadeFrom.value = asset.tex;
+        if (asset.maskTex) u.uMaskFadeFrom.value = asset.maskTex;
+        u.uUseNativeAlpha.value = asset.hasNativeAlpha ? 1.0 : 0.0;
         currentUrlRef.current = nextUrl;
         if (isSoftwareGlRef.current) {
           scanAnimRef.current = { active: false, progress: 1.0 };
@@ -1097,47 +1684,70 @@ export const SpatialMirrorStage = forwardRef<
           u.uScanProgress.value = 0.0;
         }
       } else {
-        u.uTexCurr.value = tex;
-        u.uTexAdj.value = tex;
-        if (!hasPreviousLook || !u.uTexPrev.value || u.uTexPrev.value === u.uSwatchTex.value) {
-          u.uTexPrev.value = tex;
+        u.uTexCurr.value = asset.tex;
+        if (asset.maskTex) u.uMaskCurr.value = asset.maskTex;
+        u.uTexAdj.value = asset.tex;
+        if (asset.maskTex) u.uMaskAdj.value = asset.maskTex;
+        u.uTexFadeFrom.value = asset.tex;
+        if (asset.maskTex) u.uMaskFadeFrom.value = asset.maskTex;
+        u.uUseNativeAlpha.value = asset.hasNativeAlpha ? 1.0 : 0.0;
+        if (!hasPreviousLook) {
+          u.uTexPrev.value = asset.tex;
+          if (asset.maskTex) u.uMaskPrev.value = asset.maskTex;
+          u.uUseNativeAlphaPrev.value = asset.hasNativeAlpha ? 1.0 : 0.0;
         }
         currentUrlRef.current = nextUrl;
+      }
+
+      if (activeTurntableUrls.length <= 1) {
+        turntableFramesRef.current = [];
+        u.uHasAngles.value = 0.0;
       }
       requestRenderRef.current();
     });
 
-    // Bind dense 5-angle (or 3-angle) studio turntable textures for this look
+    // Load & GPU-initialize ALL multi-angle studio cutouts for active look immediately
     if (activeTurntableUrls.length > 1) {
-      const loadedSlots: Array<THREE.Texture | null> = new Array(
+      const loadedSlots: Array<CachedMirrorAsset | null> = new Array(
         activeTurntableUrls.length,
       ).fill(null);
       let loadedCount = 0;
 
-      activeTurntableUrls.forEach((url, idx) => {
-        loadMirrorTexture(url, (tex) => {
-          if (cancelled) return;
-          if (!loadedSlots[idx]) {
-            loadedSlots[idx] = tex;
-            loadedCount += 1;
-          }
-          if (loadedCount === activeTurntableUrls.length) {
-            const ready = loadedSlots as THREE.Texture[];
-            turntableFramesRef.current = ready;
-            const u = uniformsRef.current;
-            if (u) {
-              u.uHasAngles.value = 1.0;
-              requestRenderRef.current();
+      const allCached = activeTurntableUrls.every((u) => assetCacheRef.current.has(u));
+      if (allCached) {
+        const ready = activeTurntableUrls.map((u) => assetCacheRef.current.get(u)!);
+        turntableFramesRef.current = ready;
+        uniforms.uHasAngles.value = 1.0;
+        requestRenderRef.current();
+      } else {
+        if (isNewLook) {
+          turntableFramesRef.current = [];
+          uniforms.uHasAngles.value = 0.0;
+        }
+        activeTurntableUrls.forEach((url, idx) => {
+          loadMirrorAsset(url, (asset) => {
+            if (cancelled) return;
+            if (!loadedSlots[idx]) {
+              loadedSlots[idx] = asset;
+              loadedCount += 1;
             }
-          }
+            if (loadedCount === activeTurntableUrls.length) {
+              const ready = loadedSlots as CachedMirrorAsset[];
+              turntableFramesRef.current = ready;
+              const u = uniformsRef.current;
+              if (u) {
+                u.uHasAngles.value = 1.0;
+                requestRenderRef.current();
+              }
+            }
+          });
         });
-      });
+      }
     } else {
       turntableFramesRef.current = [];
       uniforms.uHasAngles.value = 0.0;
     }
 
-    // Dual-zone chromatic-locked custom fabric transfer uniforms
     const zoneToIndex = (z: string) =>
       z === 'outerwear' ? 1 : z === 'top' ? 2 : z === 'bottom' ? 3 : z === 'dress' ? 4 : 0;
 
@@ -1173,7 +1783,6 @@ export const SpatialMirrorStage = forwardRef<
           ? 0.42
           : 0.48;
 
-    // Specular sheen factor based on active fabric (silk & leather catch sharper highlights)
     const sheenByFabric: Record<Garment['fabric'], number> = {
       silk: 0.85,
       leather: 0.78,
@@ -1195,15 +1804,41 @@ export const SpatialMirrorStage = forwardRef<
       wornList.find((g) => g.fabric === 'silk' || g.fabric === 'leather')?.fabric ??
       wornList[0]?.fabric ??
       'wool';
+    const hasMetallicDetail = wornList.some(
+      (g) =>
+        g.sourceModule === 'huashang' ||
+        /织金|提花|盘扣|丝绒|双排扣|皮衣|机车/.test(g.name) ||
+        g.fabric === 'leather',
+    );
+    const hasFluidDrape = wornList.some(
+      (g) =>
+        g.fabric === 'silk' ||
+        g.silhouette === 'skirt' ||
+        g.silhouette === 'dress' ||
+        g.silhouette === 'coat',
+    );
+    const hasMatteWeave = wornList.some(
+      (g) => g.fabric === 'wool' || g.fabric === 'knit' || g.fabric === 'denim' || g.fabric === 'cotton',
+    );
     uniforms.uFabricSheen.value = sheenByFabric[dominantFabric] ?? 0.35;
     uniforms.uFabricType.value = typeByFabric[dominantFabric] ?? 0;
+    uniforms.uMetallicFactor.value = hasMetallicDetail
+      ? 0.88
+      : dominantFabric === 'silk'
+        ? 0.52
+        : 0.22;
+    uniforms.uMatteRoughness.value =
+      dominantFabric === 'wool' || dominantFabric === 'knit'
+        ? 0.90
+        : hasMatteWeave
+          ? 0.66
+          : 0.26;
+    uniforms.uDrapeWeight.value = hasFluidDrape ? 0.92 : 0.58;
 
     if (resolvedLook.swatchDataUrl) {
-      loadMirrorTexture(resolvedLook.swatchDataUrl, (swatchTex) => {
+      loadSwatchTexture(resolvedLook.swatchDataUrl, (swatchTex) => {
         const u = uniformsRef.current;
         if (!u) return;
-        swatchTex.wrapS = THREE.RepeatWrapping;
-        swatchTex.wrapT = THREE.RepeatWrapping;
         u.uSwatchTex.value = swatchTex;
         u.uHasSwatch.value = 1.0;
         requestRenderRef.current();
@@ -1213,11 +1848,9 @@ export const SpatialMirrorStage = forwardRef<
     }
 
     if (resolvedLook.secondarySwatchDataUrl) {
-      loadMirrorTexture(resolvedLook.secondarySwatchDataUrl, (swatchTex2) => {
+      loadSwatchTexture(resolvedLook.secondarySwatchDataUrl, (swatchTex2) => {
         const u = uniformsRef.current;
         if (!u) return;
-        swatchTex2.wrapS = THREE.RepeatWrapping;
-        swatchTex2.wrapT = THREE.RepeatWrapping;
         u.uSwatchTex2.value = swatchTex2;
         u.uHasSwatch2.value = 1.0;
         requestRenderRef.current();
@@ -1250,14 +1883,7 @@ export const SpatialMirrorStage = forwardRef<
       .set(profile.hairColorHex)
       .convertLinearToSRGB();
 
-    uniforms.uLightMode.value =
-      lightingMood === 'daylight'
-        ? 0
-        : lightingMood === 'golden'
-          ? 1
-          : lightingMood === 'runway-dark'
-            ? 2
-            : 3;
+    targetMoodIdxRef.current = moodIndexFromId(lightingMood);
 
     uniforms.uSplitMode.value = splitMode ? 1.0 : 0.0;
     uniforms.uSplitX.value = splitX;
@@ -1318,6 +1944,7 @@ export const SpatialMirrorStage = forwardRef<
       if (e.key === 'ArrowLeft') {
         autoTurnRef.current = false;
         setAutoTurn(false);
+        presetJumpTargetIdxRef.current = null;
         momentumActiveRef.current = false;
         velocityRef.current = { yaw: 0, panX: 0, panY: 0 };
         targetViewRef.current = {
@@ -1329,6 +1956,7 @@ export const SpatialMirrorStage = forwardRef<
       } else if (e.key === 'ArrowRight') {
         autoTurnRef.current = false;
         setAutoTurn(false);
+        presetJumpTargetIdxRef.current = null;
         momentumActiveRef.current = false;
         velocityRef.current = { yaw: 0, panX: 0, panY: 0 };
         targetViewRef.current = {
@@ -1340,6 +1968,7 @@ export const SpatialMirrorStage = forwardRef<
       } else if (e.key === 'r' || e.key === 'R') {
         autoTurnRef.current = false;
         setAutoTurn(false);
+        presetJumpTargetIdxRef.current = null;
         momentumActiveRef.current = false;
         velocityRef.current = { yaw: 0, panX: 0, panY: 0 };
         targetViewRef.current = { ...INITIAL_MIRROR_VIEW };
@@ -1369,6 +1998,7 @@ export const SpatialMirrorStage = forwardRef<
     const next = !autoTurnRef.current;
     autoTurnRef.current = next;
     setAutoTurn(next);
+    presetJumpTargetIdxRef.current = null;
     momentumActiveRef.current = false;
     velocityRef.current = { yaw: 0, panX: 0, panY: 0 };
     if (next) {
@@ -1382,6 +2012,9 @@ export const SpatialMirrorStage = forwardRef<
 
   const handleResetView = () => {
     stopMotion();
+    const frames = turntableFramesRef.current;
+    presetJumpTargetIdxRef.current =
+      frames.length > 1 ? resolveTurntableSample(0, frames.length, 0).primaryIndex : null;
     targetViewRef.current = { ...INITIAL_MIRROR_VIEW };
     requestRenderRef.current();
     syncHudThrottled(true);
@@ -1400,6 +2033,24 @@ export const SpatialMirrorStage = forwardRef<
 
   const handleAngleScrub = (nextYaw: number) => {
     stopMotion();
+    presetJumpTargetIdxRef.current = null;
+    targetViewRef.current = {
+      ...targetViewRef.current,
+      yaw: nextYaw,
+    };
+    requestRenderRef.current();
+    syncHudThrottled(true);
+  };
+
+  const handleAnglePreset = (nextYaw: number) => {
+    stopMotion();
+    const frames = turntableFramesRef.current;
+    if (frames.length > 1) {
+      const destSample = resolveTurntableSample(nextYaw, frames.length, 0);
+      presetJumpTargetIdxRef.current = destSample.primaryIndex;
+    } else {
+      presetJumpTargetIdxRef.current = null;
+    }
     targetViewRef.current = {
       ...targetViewRef.current,
       yaw: nextYaw,
@@ -1416,6 +2067,7 @@ export const SpatialMirrorStage = forwardRef<
     if (!rect) return;
 
     stopMotion();
+    presetJumpTargetIdxRef.current = null;
 
     if (splitMode) {
       const nx = (e.clientX - rect.left) / rect.width;
@@ -1573,6 +2225,95 @@ export const SpatialMirrorStage = forwardRef<
         ? 'cursor-grabbing'
         : 'cursor-grab';
 
+  const garmentOpticalProfile = useMemo(() => {
+    const hasHuashangGold = wornList.some(
+      (g) => g.sourceModule === 'huashang' || /织金|提花|盘扣|丝绒/.test(g.name),
+    );
+    const hasSilkDrape = wornList.some(
+      (g) => g.fabric === 'silk' || g.silhouette === 'skirt' || g.silhouette === 'dress',
+    );
+    const hasLeather = wornList.some(
+      (g) => g.fabric === 'leather' && g.category !== 'shoes',
+    );
+
+    if (hasHuashangGold) {
+      return {
+        id: 'metallic-brocade' as const,
+        label: '织金丝绒高光',
+        metallicOpacity: 0.34,
+        drapeOpacity: 0.28,
+      };
+    }
+    if (hasLeather) {
+      return {
+        id: 'structured-leather' as const,
+        label: '植鞣皮革反光',
+        metallicOpacity: 0.30,
+        drapeOpacity: 0.22,
+      };
+    }
+    if (hasSilkDrape) {
+      return {
+        id: 'drape-silk' as const,
+        label: '重磅真丝垂坠',
+        metallicOpacity: 0.26,
+        drapeOpacity: 0.32,
+      };
+    }
+    return {
+      id: 'matte-wool' as const,
+      label: '哑光精纺肌理',
+      metallicOpacity: 0.14,
+      drapeOpacity: 0.26,
+    };
+  }, [wornList]);
+
+  const garmentLightingMaskStyle = useMemo(() => {
+    const lx = Math.round(hudView.lightX * 100);
+    const ly = Math.round((1 - hudView.lightY) * 100);
+    const maskCenterX = 50 + hudView.panX * 42;
+    const maskCenterY = 53 - hudView.panY * 42;
+    const maskRx = Math.min(32, 16 * hudView.zoom);
+    const maskRy = Math.min(52, 33 * hudView.zoom);
+    const garmentEnvelopeMask = `radial-gradient(${maskRx}% ${maskRy}% at ${maskCenterX.toFixed(1)}% ${maskCenterY.toFixed(1)}%, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.82) 52%, rgba(0,0,0,0.18) 80%, transparent 100%)`;
+
+    if (lightingMood === 'golden') {
+      return {
+        mask: garmentEnvelopeMask,
+        drapeGradient: `linear-gradient(${Math.round(115 + (hudView.lightX - 0.5) * 38)}deg, rgba(255, 224, 168, 0.30) 0%, rgba(255, 200, 128, 0.11) 38%, rgba(48, 28, 12, 0.20) 100%)`,
+        specularGradient: `radial-gradient(46% 52% at ${lx}% ${ly}%, rgba(255, 234, 184, ${(garmentOpticalProfile.metallicOpacity * 0.85).toFixed(2)}) 0%, rgba(255, 204, 130, 0.08) 48%, transparent 78%)`,
+      };
+    }
+    if (lightingMood === 'runway-dark') {
+      return {
+        mask: garmentEnvelopeMask,
+        drapeGradient: `radial-gradient(52% 62% at ${lx}% ${Math.max(18, ly - 8)}%, rgba(235, 242, 255, 0.26) 0%, rgba(16, 20, 32, 0.14) 56%, rgba(8, 10, 16, 0.34) 100%)`,
+        specularGradient: `radial-gradient(38% 46% at ${lx}% ${ly}%, rgba(242, 246, 255, ${(garmentOpticalProfile.metallicOpacity * 0.95).toFixed(2)}) 0%, rgba(212, 222, 248, 0.10) 45%, transparent 76%)`,
+      };
+    }
+    if (lightingMood === 'tokyo-night') {
+      return {
+        mask: garmentEnvelopeMask,
+        drapeGradient: `linear-gradient(96deg, rgba(255, 164, 92, 0.24) 0%, rgba(30, 44, 78, 0.14) 48%, rgba(82, 198, 255, 0.26) 100%)`,
+        specularGradient: `radial-gradient(42% 48% at ${lx}% ${ly}%, rgba(154, 214, 255, ${(garmentOpticalProfile.metallicOpacity * 0.95).toFixed(2)}) 0%, rgba(255, 178, 118, 0.11) 52%, transparent 80%)`,
+      };
+    }
+    // daylight
+    return {
+      mask: garmentEnvelopeMask,
+      drapeGradient: `linear-gradient(${Math.round(124 + (hudView.lightX - 0.5) * 32)}deg, rgba(255, 253, 248, 0.20) 0%, rgba(245, 240, 232, 0.03) 48%, rgba(44, 40, 34, 0.11) 100%)`,
+      specularGradient: `radial-gradient(44% 50% at ${lx}% ${ly}%, rgba(255, 252, 244, ${(garmentOpticalProfile.metallicOpacity * 0.72).toFixed(2)}) 0%, rgba(255, 248, 236, 0.05) 50%, transparent 78%)`,
+    };
+  }, [
+    hudView.lightX,
+    hudView.lightY,
+    hudView.panX,
+    hudView.panY,
+    hudView.zoom,
+    lightingMood,
+    garmentOpticalProfile.metallicOpacity,
+  ]);
+
   return (
     <div
       ref={stageBoxRef}
@@ -1588,6 +2329,7 @@ export const SpatialMirrorStage = forwardRef<
       }`}
       data-testid="spatial-mirror-stage"
       data-lighting={lightingMood}
+      data-material-profile={garmentOpticalProfile.id}
       data-look={resolvedLook.asset.id}
       data-mode={interactMode}
       data-yaw={hudView.yaw.toFixed(2)}
@@ -1598,6 +2340,8 @@ export const SpatialMirrorStage = forwardRef<
       data-auto-turn={autoTurn ? 'true' : 'false'}
       data-ruler={showRuler || rulerFlash ? 'true' : 'false'}
       data-dual-tint={resolvedLook.secondaryGarmentName ? 'true' : 'false'}
+      data-perspective-matrix="true"
+      data-backdrop-dof="true"
     >
       {/* Dedicated isolated WebGL 2.5D/3D Spatial Mirror Mount */}
       <div ref={mountRef} className={`absolute inset-0 w-full h-full ${cursorClass}`} />
@@ -1611,6 +2355,37 @@ export const SpatialMirrorStage = forwardRef<
           className="absolute inset-0 w-full h-full object-contain"
         />
       )}
+
+      {/* Synchronized Garment Optical Lighting Mask Layer (tracks lightingMood, key light & fabric finish; NO backdrop-filter) */}
+      <div
+        aria-hidden="true"
+        data-testid="garment-lighting-mask-layer"
+        data-lighting-mood={lightingMood}
+        data-material-profile={garmentOpticalProfile.id}
+        style={{
+          WebkitMaskImage: garmentLightingMaskStyle.mask,
+          maskImage: garmentLightingMaskStyle.mask,
+          opacity: splitMode || loupeEnabled ? 0 : 1,
+        }}
+        className="pointer-events-none absolute inset-0 z-[2] transition-opacity duration-200"
+      >
+        {/* Soft-light directional drape & matte shadow veil */}
+        <div
+          style={{
+            background: garmentLightingMaskStyle.drapeGradient,
+            mixBlendMode: 'soft-light',
+          }}
+          className="absolute inset-0"
+        />
+        {/* Screen-blended anisotropic metallic & silk specular crest */}
+        <div
+          style={{
+            background: garmentLightingMaskStyle.specularGradient,
+            mixBlendMode: 'screen',
+          }}
+          className="absolute inset-0"
+        />
+      </div>
 
       {/* Top-Left Virtual Self, Live Angle & Zoom Readout */}
       <div
@@ -1649,6 +2424,8 @@ export const SpatialMirrorStage = forwardRef<
           <p className="mt-0.5 text-[11px] font-mono-num opacity-70">
             {profile.heightCm} cm / 肩 {profile.shoulderCm} / 腰 {profile.waistCm} / 臀{' '}
             {profile.hipCm}
+            <span className="mx-1.5 opacity-40">·</span>
+            <span className="font-sans">{garmentOpticalProfile.label}</span>
           </p>
         </div>
 
@@ -1902,11 +2679,32 @@ export const SpatialMirrorStage = forwardRef<
             <span className="opacity-25">|</span>
             <button
               type="button"
-              onClick={() => handleAngleScrub(-1)}
-              className="opacity-75 hover:opacity-100 whitespace-nowrap cursor-pointer"
+              onClick={() => handleAnglePreset(-1)}
+              className={`px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
+                hudView.yaw <= -0.75
+                  ? isDarkStage
+                    ? 'bg-white/16 text-white font-medium'
+                    : 'bg-[#18181B] text-white font-medium'
+                  : 'opacity-75 hover:opacity-100'
+              }`}
             >
               左侧 -45°
             </button>
+            {activeTurntableUrls.length >= 5 && (
+              <button
+                type="button"
+                onClick={() => handleAnglePreset(-0.5)}
+                className={`hidden sm:inline-block px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
+                  hudView.yaw > -0.75 && hudView.yaw <= -0.25
+                    ? isDarkStage
+                      ? 'bg-white/16 text-white font-medium'
+                      : 'bg-[#18181B] text-white font-medium'
+                    : 'opacity-75 hover:opacity-100'
+                }`}
+              >
+                -22°
+              </button>
+            )}
             <input
               type="range"
               min={-100}
@@ -1923,34 +2721,48 @@ export const SpatialMirrorStage = forwardRef<
                 )
               }
               aria-label="拖动旋转人物角度"
-              className="w-24 sm:w-36 accent-[#A68B5B] h-1 cursor-ew-resize"
+              className="w-20 sm:w-32 accent-[#A68B5B] h-1 cursor-ew-resize"
             />
             <button
               type="button"
-              onClick={() => handleAngleScrub(0)}
-              className="opacity-75 hover:opacity-100 whitespace-nowrap cursor-pointer"
+              onClick={() => handleAnglePreset(0)}
+              className={`px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
+                Math.abs(hudView.yaw) < 0.25
+                  ? isDarkStage
+                    ? 'bg-white/16 text-white font-medium'
+                    : 'bg-[#18181B] text-white font-medium'
+                  : 'opacity-75 hover:opacity-100'
+              }`}
             >
               正面
             </button>
             {activeTurntableUrls.length >= 5 && (
               <button
                 type="button"
-                onClick={() => handleAngleScrub(0.5)}
-                className="opacity-75 hover:opacity-100 whitespace-nowrap cursor-pointer"
+                onClick={() => handleAnglePreset(0.5)}
+                className={`px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
+                  hudView.yaw >= 0.25 && hudView.yaw < 0.75
+                    ? isDarkStage
+                      ? 'bg-white/16 text-white font-medium'
+                      : 'bg-[#18181B] text-white font-medium'
+                    : 'opacity-75 hover:opacity-100'
+                }`}
               >
-                右侧 +32°
+                +32°
               </button>
             )}
             <button
               type="button"
-              onClick={() => handleAngleScrub(1)}
-              className="opacity-75 hover:opacity-100 whitespace-nowrap cursor-pointer"
+              onClick={() => handleAnglePreset(1)}
+              className={`px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
+                hudView.yaw >= 0.75
+                  ? isDarkStage
+                    ? 'bg-white/16 text-white font-medium'
+                    : 'bg-[#18181B] text-white font-medium'
+                  : 'opacity-75 hover:opacity-100'
+              }`}
             >
-              {activeTurntableUrls.length >= 5
-                ? '后侧 +60°'
-                : activeTurntableUrls.length >= 3
-                  ? '右侧 +45°'
-                  : '右侧 +45°'}
+              {activeTurntableUrls.length >= 5 ? '后侧 +60°' : '右侧 +45°'}
             </button>
             <span className="opacity-25">|</span>
             <button

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarDays, Shirt, Sparkles, Sun } from 'lucide-react';
+import { CalendarDays, Check, Shirt, Sparkles, Sun, X } from 'lucide-react';
 import type {
   AccountDemoMode,
   AppSection,
@@ -222,6 +222,18 @@ export default function App() {
   useEffect(() => {
     window.scrollTo({ top: 0 });
   }, [section]);
+
+  useEffect(() => {
+    if (!scannerOpen && !l2ModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (l2ModalOpen) setL2ModalOpen(false);
+        else if (scannerOpen) setScannerOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [scannerOpen, l2ModalOpen]);
 
   const worn = useMemo(
     () => resolveWornGarments(outfit, wardrobe),
@@ -576,12 +588,12 @@ export default function App() {
       }`}
     >
       {/* Strict 3-Zone Top Bar Contract (Desktop full 3-zone, Mobile compact 52px) */}
-      <header className="sticky top-0 z-30 h-13 md:h-16 shrink-0 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-6 bg-[#FAF9F6] border-b border-[#E3E0D8]">
+      <header className="sticky top-0 z-30 h-13 md:h-16 shrink-0 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-6 bg-[#FAF9F6]/95 border-b border-[#E3E0D8]">
         {/* Zone 1: Brand Wordmark */}
         <button
           type="button"
           onClick={() => setSection('today')}
-          className="font-display text-2xl font-semibold tracking-tight text-[#161618] whitespace-nowrap shrink-0 cursor-pointer"
+          className="font-display text-2xl font-semibold tracking-tight text-[#161618] whitespace-nowrap shrink-0 cursor-pointer hover:opacity-80 transition-opacity"
         >
           衣序
         </button>
@@ -602,10 +614,10 @@ export default function App() {
                   setSection(item.id);
                 }}
                 aria-current={active ? 'page' : undefined}
-                className={`py-1 text-sm font-medium whitespace-nowrap shrink-0 transition-colors border-b-2 cursor-pointer ${
+                className={`py-1.5 text-sm font-medium whitespace-nowrap shrink-0 transition-colors border-b-2 cursor-pointer ${
                   active
                     ? 'text-[#161618] border-[#18181B]'
-                    : 'text-[#66645E] border-transparent hover:text-[#161618]'
+                    : 'text-[#66645E] border-transparent hover:text-[#161618] hover:border-[#CFCBC2]'
                 }`}
               >
                 {item.label}
@@ -619,7 +631,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => openAddModal('manual')}
-            className="px-4 py-2 text-xs font-medium text-[#F4F4F2] bg-[#18181B] hover:bg-[#2E2E33] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="px-4 py-2 text-xs font-medium text-[#F4F4F2] bg-[#18181B] hover:bg-[#2E2E33] active:scale-[0.98] rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer"
           >
             录入新衣
           </button>
@@ -628,7 +640,8 @@ export default function App() {
 
       {/* Main Content Area */}
       {section === 'today' && (
-        <TodayView
+        <div key="view-today" className="atelier-view-enter">
+          <TodayView
           wardrobe={wardrobe}
           wearLogs={wearLogs}
           todayDate={todayDate}
@@ -661,29 +674,33 @@ export default function App() {
             setSection('outfits');
           }}
         />
+        </div>
       )}
 
       {section === 'closet' && (
-        <ClosetArchiveView
-          wardrobe={wardrobe}
-          outfit={outfit}
-          accountMode={accountMode}
-          onSwitchAccountMode={handleSwitchAccountMode}
-          onLoadTrialCapsule={handleLoadTrialCapsule}
-          onTryOnAndOpenStage={handleTryOnFromArchive}
-          onGenerateTodayWithGarment={handleAwakenGarmentInToday}
-          onUpdateStatus={handleUpdateStatus}
-          onResetAllCleaning={handleResetAllCleaning}
-          onUpdateStorage={handleUpdateStorage}
-          onUpdateGarmentMeta={handleUpdateGarmentMeta}
-          onDeleteGarment={handleDeleteGarment}
-          onOpenScanner={(mode) => openAddModal(mode ?? 'manual')}
-        />
+        <div key="view-closet" className="atelier-view-enter">
+          <ClosetArchiveView
+            wardrobe={wardrobe}
+            outfit={outfit}
+            accountMode={accountMode}
+            onSwitchAccountMode={handleSwitchAccountMode}
+            onLoadTrialCapsule={handleLoadTrialCapsule}
+            onTryOnAndOpenStage={handleTryOnFromArchive}
+            onGenerateTodayWithGarment={handleAwakenGarmentInToday}
+            onUpdateStatus={handleUpdateStatus}
+            onResetAllCleaning={handleResetAllCleaning}
+            onUpdateStorage={handleUpdateStorage}
+            onUpdateGarmentMeta={handleUpdateGarmentMeta}
+            onDeleteGarment={handleDeleteGarment}
+            onOpenScanner={(mode) => openAddModal(mode ?? 'manual')}
+          />
+        </div>
       )}
 
       {section === 'outfits' && (
-        <LookbookView
-          key={outfitsSubTab}
+        <div key={`view-outfits-${outfitsSubTab}`} className="atelier-view-enter">
+          <LookbookView
+            key={outfitsSubTab}
           wardrobe={wardrobe}
           looks={looks}
           wearLogs={wearLogs}
@@ -719,6 +736,7 @@ export default function App() {
           onAwakenSleeperInToday={handleAwakenGarmentInToday}
           onGoToStudio={() => setSection('fitting')}
         />
+        </div>
       )}
 
       {section === 'fitting' && (
@@ -836,10 +854,16 @@ export default function App() {
                 setSection(id);
               }}
               aria-current={active ? 'page' : undefined}
-              className={`flex flex-col items-center justify-center gap-1 min-h-[48px] transition-colors cursor-pointer ${
+              className={`relative flex flex-col items-center justify-center gap-1 min-h-[48px] transition-colors cursor-pointer ${
                 active ? 'text-[#161618] font-semibold' : 'text-[#75726B]'
               }`}
             >
+              {active && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-0.5 rounded-full bg-[#18181B]"
+                />
+              )}
               <Icon className="w-5 h-5" />
               <span className="text-[11px] leading-none">{label}</span>
             </button>
@@ -885,14 +909,33 @@ export default function App() {
       {/* Unobtrusive 3-Minute Roadshow Guide + Mobile Companion SVG QR Handoff */}
       <RoadshowCueDrawer onRunAct={handleRunRoadshowAct} />
 
-      {/* Quiet Feedback Toast */}
+      {/* Quiet Dismissible Feedback Toast */}
       {notice && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed top-16 md:top-20 right-4 sm:right-6 z-40 px-4 py-2.5 rounded-lg bg-[#18181B] text-[#F4F4F2] text-xs font-medium shadow-md border border-white/10 max-w-[calc(100vw-2rem)]"
+          data-testid="app-notice-toast"
+          className={`atelier-toast-enter fixed z-40 pl-3.5 pr-2 py-2.5 rounded-lg bg-[#18181B] text-[#F4F4F2] text-xs font-medium shadow-md border border-white/10 max-w-[calc(100vw-2rem)] inline-flex items-center gap-2.5 ${
+            section === 'fitting'
+              ? 'bottom-20 right-4 sm:right-6'
+              : 'top-16 md:top-[74px] left-1/2 -translate-x-1/2'
+          }`}
         >
-          {notice}
+          <span
+            aria-hidden="true"
+            className="w-4 h-4 rounded-full bg-[#8A6D3B]/25 text-[#DEC18B] inline-flex items-center justify-center shrink-0"
+          >
+            <Check className="w-3 h-3" />
+          </span>
+          <span className="leading-snug">{notice}</span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            aria-label="关闭提示"
+            className="p-1 text-[#A8A59E] hover:text-white rounded transition-colors cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
     </div>

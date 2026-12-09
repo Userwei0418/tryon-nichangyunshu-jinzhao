@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { CheckCircle2, MapPin, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { CheckCircle2, MapPin, Plus, RotateCcw, Search, Sparkles, Trash2, X } from 'lucide-react';
 import type {
   AccountDemoMode,
   Garment,
@@ -72,6 +72,26 @@ export function ClosetArchiveView({
   const [editingMetaId, setEditingMetaId] = useState<string | null>(null);
   const [draftPrice, setDraftPrice] = useState('');
   const [draftNote, setDraftNote] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!confirmDeleteId) return;
+    const timer = window.setTimeout(() => setConfirmDeleteId(null), 3200);
+    return () => window.clearTimeout(timer);
+  }, [confirmDeleteId]);
+
+  const hasActiveFilters =
+    query.trim().length > 0 ||
+    category !== 'all' ||
+    statusFilter !== 'all' ||
+    sourceScope !== 'all';
+
+  const resetAllFilters = () => {
+    setQuery('');
+    setCategory('all');
+    setStatusFilter('all');
+    setSourceScope('all');
+  };
 
   const normalized = wardrobe.map(normalizeGarment);
   const availableCount = normalized.filter((g) => g.status === 'available').length;
@@ -160,13 +180,23 @@ export function ClosetArchiveView({
           <div className="relative">
             <Search className="w-4 h-4 text-[#7A7770] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
-              type="search"
+              type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="搜索单品、面料或收纳区..."
               aria-label="搜索衣橱单品"
-              className="pl-9 pr-3.5 py-2 text-sm rounded-lg border border-[#DAD7CF] bg-white text-[#161618] w-52 sm:w-56 focus:outline-none focus:border-[#18181B]"
+              className="pl-9 pr-8 py-2 text-sm rounded-lg border border-[#DAD7CF] bg-white text-[#161618] w-60 sm:w-64 focus:outline-none focus:border-[#18181B]"
             />
+            {query.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label="清空搜索词"
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#7A7770] hover:text-[#161618] rounded cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
           <button
@@ -329,14 +359,26 @@ export function ClosetArchiveView({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
             <div className="lg:col-span-8">
               {filtered.length === 0 ? (
-                <div className="p-12 rounded-xl border border-dashed border-[#D6D3CB] bg-[#FAF9F6] text-center">
-                  <p className="text-sm font-medium text-[#161618]">没有找到匹配的衣物单品</p>
-                  <p className="text-xs text-[#6E6C66] mt-1">
-                    你可以切换状态筛选或清空搜索词，也可以立刻录入一件新单品。
-                  </p>
+                <div className="p-12 rounded-xl border border-dashed border-[#D6D3CB] bg-[#FAF9F6] text-center space-y-3">
+                  <div>
+                    <p className="text-sm font-medium text-[#161618]">没有找到匹配的衣物单品</p>
+                    <p className="text-xs text-[#6E6C66] mt-1">
+                      你可以切换状态筛选或清空搜索词，也可以立刻录入一件新单品。
+                    </p>
+                  </div>
+                  {hasActiveFilters && (
+                    <button
+                      type="button"
+                      onClick={resetAllFilters}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg border border-[#18181B] text-[#18181B] hover:bg-black/5 transition-colors cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>重置全部筛选</span>
+                    </button>
+                  )}
                 </div>
               ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 sm:gap-5">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 sm:gap-5 items-stretch">
                   {filtered.map((raw) => {
                     const garment = normalizeGarment(raw);
                     const worn = isGarmentWorn(outfit, garment.id);
@@ -344,11 +386,12 @@ export function ClosetArchiveView({
                     const needsWash = isGarmentNeedsWash(garment);
                     const cpw = computeCpw(garment);
                     const isUnavailable = garment.status !== 'available';
+                    const isConfirmingDelete = confirmDeleteId === garment.id;
 
                     return (
                       <div
                         key={garment.id}
-                        className={`group rounded-lg overflow-hidden bg-white border transition-all ${
+                        className={`group rounded-lg overflow-hidden bg-white border flex flex-col transition-all hover:-translate-y-0.5 hover:shadow-sm ${
                           isSelected
                             ? 'border-[#18181B] ring-1 ring-[#18181B]'
                             : 'border-[#E5E2DA] hover:border-[#A8A49B]'
@@ -357,7 +400,7 @@ export function ClosetArchiveView({
                         <button
                           type="button"
                           onClick={() => setSelectedId(garment.id)}
-                          className="w-full text-left cursor-pointer"
+                          className="w-full flex-1 flex flex-col text-left cursor-pointer"
                         >
                           <div className="relative aspect-[3/4] overflow-hidden">
                             <GarmentVisual
@@ -405,7 +448,7 @@ export function ClosetArchiveView({
                           </div>
                         </button>
 
-                        <div className="px-3.5 pb-3.5 flex items-center justify-between gap-2">
+                        <div className="mt-auto px-3.5 pb-3.5 pt-1 flex items-center justify-between gap-2">
                           <button
                             type="button"
                             onClick={() =>
@@ -432,11 +475,26 @@ export function ClosetArchiveView({
                           {garment.isUserScanned && (
                             <button
                               type="button"
-                              onClick={() => onDeleteGarment(garment.id)}
-                              aria-label={`删除 ${garment.name}`}
-                              className="p-1.5 text-[#7A7770] hover:text-[#8C2B23] rounded-md cursor-pointer"
+                              onClick={() => {
+                                if (isConfirmingDelete) {
+                                  onDeleteGarment(garment.id);
+                                  setConfirmDeleteId(null);
+                                } else {
+                                  setConfirmDeleteId(garment.id);
+                                }
+                              }}
+                              aria-label={
+                                isConfirmingDelete
+                                  ? `确认删除 ${garment.name}`
+                                  : `删除 ${garment.name}`
+                              }
+                              className={`rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                                isConfirmingDelete
+                                  ? 'px-2 py-1 text-[11px] font-medium bg-[#8C2B23] text-white'
+                                  : 'p-1.5 text-[#7A7770] hover:text-[#8C2B23]'
+                              }`}
                             >
-                              <Trash2 className="w-4 h-4" />
+                              {isConfirmingDelete ? '确认删?' : <Trash2 className="w-4 h-4" />}
                             </button>
                           )}
                         </div>

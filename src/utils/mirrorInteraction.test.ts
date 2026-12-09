@@ -4,11 +4,14 @@ import {
   applyDragGesture,
   applyWheelZoom,
   computeAutoTurnYaw,
+  computePerspectiveHomography3x3,
   computeTurntableWeights,
   INITIAL_MIRROR_VIEW,
   isMirrorViewModified,
+  moodIndexFromId,
   resolveTurntableSample,
   settleTurntableYaw,
+  stepLightingMoodWeights,
   stepMomentum,
 } from './mirrorInteraction';
 
@@ -95,3 +98,48 @@ test('stepMomentum glides smoothly with exponential decay and computeAutoTurnYaw
   assert.ok(peakPos > 0.9);
   assert.ok(peakNeg < -0.9);
 });
+
+test('computePerspectiveHomography3x3 is exact identity at rest and preserves collinearity with safe foreshortening', () => {
+  const id = computePerspectiveHomography3x3(0, 0, 3.8, 0, 0);
+  assert.deepEqual(id, [1, 0, 0, 0, 1, 0, 0, 0, 1]);
+
+  // Apply non-zero yaw + pitch and verify a straight vertical line (x = 0.25, y in [-0.4, 0, 0.4])
+  // maps to 3 collinear points (cross product ≈ 0) with strictly positive safe denominator w > 0.7
+  const m = computePerspectiveHomography3x3(0.12, -0.05, 3.8, 0.02, -0.01);
+  const project = (x: number, y: number) => {
+    const ox = m[0] * x + m[3] * y + m[6];
+    const oy = m[1] * x + m[4] * y + m[7];
+    const ow = m[2] * x + m[5] * y + m[8];
+    assert.ok(ow > 0.7, `perspective w must stay safely bounded, got ${ow}`);
+    return { x: ox / ow, y: oy / ow };
+  };
+  const p1 = project(0.25, -0.4);
+  const p2 = project(0.25, 0.0);
+  const p3 = project(0.25, 0.4);
+  const cross = (p2.x - p1.x) * (p3.y - p1.y) - (p2.y - p1.y) * (p3.x - p1.x);
+  assert.ok(Math.abs(cross) < 1e-6, `projected line must remain strictly straight, cross=${cross}`);
+});
+
+test('stepLightingMoodWeights glides smoothly between moods while staying normalized to 1.0', () => {
+  assert.equal(moodIndexFromId('daylight'), 0);
+  assert.equal(moodIndexFromId('golden'), 1);
+  assert.equal(moodIndexFromId('runway-dark'), 2);
+  assert.equal(moodIndexFromId('tokyo-night'), 3);
+
+  let weights: [number, number, number, number] = [1, 0, 0, 0];
+  let settled = false;
+  for (let i = 0; i < 6; i++) {
+    const res = stepLightingMoodWeights(weights, 2, 0.05, false);
+    weights = res.weights;
+    settled = res.settled;
+    const sum = weights[0] + weights[1] + weights[2] + weights[3];
+    assert.ok(Math.abs(sum - 1) < 1e-5, `mood weights must sum to 1, got ${sum}`);
+  }
+  assert.equal(settled, false);
+  assert.ok(weights[2] > 0.75 && weights[0] < 0.25);
+
+  const instant = stepLightingMoodWeights(weights, 3, 0.016, true);
+  assert.equal(instant.settled, true);
+  assert.deepEqual(instant.weights, [0, 0, 0, 1]);
+});
+

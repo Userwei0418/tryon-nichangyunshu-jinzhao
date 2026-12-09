@@ -5,6 +5,7 @@ import {
   Loader2,
   Plus,
   RotateCcw,
+  Search,
   Sparkles,
   Trash2,
   Upload,
@@ -76,13 +77,14 @@ export function StylingDrawer({
 }: StylingDrawerProps) {
   const [activeTab, setActiveTab] = useState<DrawerTab>('rack');
   const [categoryFilter, setCategoryFilter] = useState<GarmentCategory | 'all'>('all');
+  const [rackQuery, setRackQuery] = useState('');
   const [showHuashang, setShowHuashang] = useState(true);
   const [stylistLoading, setStylistLoading] = useState(false);
   const [stylistError, setStylistError] = useState<string | null>(null);
   const [stylistResult, setStylistResult] = useState<StylistCritique | null>(null);
   const portraitInputRef = useRef<HTMLInputElement | null>(null);
 
-  const visibleGarments = filterWardrobe(wardrobe, categoryFilter, '').filter((g) => {
+  const visibleGarments = filterWardrobe(wardrobe, categoryFilter, rackQuery).filter((g) => {
     const ng = normalizeGarment(g);
     return ng.sourceModule === 'yixu' || showHuashang;
   });
@@ -214,23 +216,43 @@ export function StylingDrawer({
               </button>
             </div>
 
-            <div className="flex items-center justify-between text-[11px] text-[#6E6C66]">
-              <span>共享华裳 · 霓裳云枢 2.0 试衣工作台</span>
-              <label className="inline-flex items-center gap-1.5 cursor-pointer text-[#161618] font-medium">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-[#6E6C66]">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-3.5 h-3.5 text-[#8A8780] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={rackQuery}
+                  onChange={(e) => setRackQuery(e.target.value)}
+                  placeholder="快搜单品或面料..."
+                  aria-label="在试衣间衣橱中搜索"
+                  className="w-full pl-8 pr-7 py-1 text-xs rounded-md border border-[#DFDCD4] bg-white text-[#161618] focus:outline-none focus:border-[#18181B]"
+                />
+                {rackQuery.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setRackQuery('')}
+                    aria-label="清空试衣间搜索"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 text-[#7A7770] hover:text-[#161618] cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer text-[#161618] font-medium shrink-0">
                 <input
                   type="checkbox"
                   checked={showHuashang}
                   onChange={(e) => setShowHuashang(e.target.checked)}
                   className="accent-[#18181B]"
                 />
-                <span>显示华裳混搭</span>
+                <span>含华裳</span>
               </label>
             </div>
           </div>
 
           {/* 2-Column Wardrobe Cards + Quick Editorial Look Presets */}
           <div className="flex-1 overflow-y-auto atelier-scroll p-5 space-y-5">
-            {categoryFilter === 'all' && (
+            {categoryFilter === 'all' && rackQuery.trim().length === 0 && (
               <div>
                 {(() => {
                   const visiblePresets = CURATED_LOOK_PRESETS.filter(
@@ -254,9 +276,9 @@ export function StylingDrawer({
                         key={preset.id}
                         type="button"
                         onClick={() => onApplyOutfit(preset.outfit)}
-                        className={`p-2 text-left rounded-lg border transition-colors cursor-pointer flex items-center gap-2 ${
+                        className={`p-2 text-left rounded-lg border transition-all active:scale-[0.98] hover:-translate-y-0.5 cursor-pointer flex items-center gap-2 ${
                           isActive
-                            ? 'bg-[#18181B] text-[#F4F4F2] border-[#18181B]'
+                            ? 'bg-[#18181B] text-[#F4F4F2] border-[#18181B] shadow-xs'
                             : isHuashangFeatured
                               ? 'bg-[#F5F2EB] text-[#161618] border-[#D7CEBC] hover:border-[#18181B]'
                               : 'bg-white text-[#161618] border-[#E5E2DA] hover:border-[#18181B]'
@@ -301,6 +323,25 @@ export function StylingDrawer({
               </div>
             )}
 
+            {visibleGarments.length === 0 ? (
+              <div className="p-8 rounded-lg border border-dashed border-[#D6D3CB] bg-white text-center space-y-2.5">
+                <p className="text-xs font-medium text-[#161618]">没有匹配的单品</p>
+                <p className="text-[11px] text-[#6E6C66]">
+                  尝试更换关键词或切回「全部」品类。
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRackQuery('');
+                    setCategoryFilter('all');
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-md border border-[#18181B] text-[#18181B] hover:bg-black/5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>重置筛选</span>
+                </button>
+              </div>
+            ) : (
             <div className="grid grid-cols-2 gap-4">
               {visibleGarments.map((raw) => {
                 const garment = normalizeGarment(raw);
@@ -312,7 +353,7 @@ export function StylingDrawer({
                     type="button"
                     onClick={() => onToggleGarment(garment)}
                     aria-pressed={worn}
-                    className={`group text-left rounded-lg overflow-hidden border transition-all cursor-pointer bg-white ${
+                    className={`group text-left rounded-lg overflow-hidden border transition-all hover:-translate-y-0.5 hover:shadow-xs active:scale-[0.98] cursor-pointer bg-white ${
                       worn
                         ? 'border-[#18181B] ring-1 ring-[#18181B]'
                         : 'border-[#E6E3DB] hover:border-[#ABA79D]'
@@ -359,6 +400,7 @@ export function StylingDrawer({
                 );
               })}
             </div>
+            )}
           </div>
         </div>
       )}
