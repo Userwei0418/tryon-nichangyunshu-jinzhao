@@ -55,9 +55,12 @@ test('detectPoseKeypointsFromRgba accurately locates anatomical bands and tracks
   assert.ok(Math.abs(frontKp.shoulder.centerX - 0.5) < 0.02);
   assert.ok(frontKp.shoulder.halfWidth > frontKp.waist.halfWidth);
   assert.ok(frontKp.crownY > frontKp.shoulder.y && frontKp.shoulder.y > frontKp.waist.y && frontKp.waist.y > frontKp.hem.y);
+  assert.ok(frontKp.hem.y > frontKp.foot.y && frontKp.foot.y > frontKp.soleY);
+  assert.ok(Math.abs(frontKp.foot.centerX - 0.5) < 0.02);
 
   // Side-angle profile should detect shifted centerX and narrower silhouette width
   assert.ok(sideKp.waist.centerX > frontKp.waist.centerX + 0.03);
+  assert.ok(sideKp.foot.centerX > frontKp.foot.centerX + 0.03);
   assert.ok(sideKp.shoulder.halfWidth < frontKp.shoulder.halfWidth * 0.82);
 
   const packed = packPoseKeypointsToVec4s(frontKp);

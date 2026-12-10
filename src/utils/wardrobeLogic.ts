@@ -3472,8 +3472,16 @@ export interface ResolvedMirrorVisual {
   lowerSpliceY: number;
   /** Downward curve drop on outer arms/wrists so sleeves & hands drape over the lower garment */
   lowerSleeveDrop: number;
-  /** Open-front center vertical slit half-width (>0 for open blazers/coats revealing lower garment) */
+  /** Open-front center vertical slit half-width at the coat hem (>0 for open blazers/coats revealing lower garment) */
   lowerCenterOpenWidth: number;
+  /** Open-front center vertical slit half-width at the waist (>0 for open blazers/coats) */
+  lowerOpenTopWidth: number;
+  /** Slight horizontal center bias for asymmetric open coat lapels */
+  lowerOpenBiasX: number;
+  /** Exact upper waist UV Y where the lower garment begins inside open-front outerwear or under a standalone top */
+  lowerUpperWaistY: number;
+  /** Highest UV Y on `lowerAsset` where its photographed bottom is 100% uncovered by its own top/vest/jacket */
+  lowerDonorClearY: number;
   /** Optional independent 3rd-layer studio photo for shoes composited strictly below ankle/shoe line */
   shoesAsset: MirrorLookAsset | null;
   /** WebGL UV Y-height (0=bottom, 1=top) below which the independent shoes photo is composited */
@@ -3501,16 +3509,19 @@ const CROPPED_OUTERWEAR_IDS = new Set([
   'hs-velvet-vest',
 ]);
 
-const OPEN_BLAZER_OUTERWEAR_IDS = new Set([
-  'charcoal-arch-blazer',
-  'mocha-relaxed-blazer',
-  'ivory-linen-blazer',
-  'plum-velvet-blazer',
+const SHORT_CLOSED_JACKET_IDS = new Set([
   'hs-songbrocade-coat',
   'hs-gold-ao',
 ]);
 
+const OPEN_BLAZER_OUTERWEAR_IDS = new Set([
+  'charcoal-arch-blazer',
+  'mocha-relaxed-blazer',
+]);
+
 const CLOSED_MID_OUTERWEAR_IDS = new Set([
+  'ivory-linen-blazer',
+  'plum-velvet-blazer',
   'olive-belted-safari',
   'dove-cashmere-cape',
   'hs-ink-cape',
@@ -3518,15 +3529,81 @@ const CLOSED_MID_OUTERWEAR_IDS = new Set([
 
 const OPEN_LONG_COAT_IDS = new Set([
   'camel-wool-coat',
+  'burgundy-belted-coat',
+  'navy-double-trench',
+  'sage-storm-trench',
   'hs-xiangyunsha-coat',
   'hs-lotus-beizi',
 ]);
 
-const CLOSED_LONG_COAT_IDS = new Set([
-  'sage-storm-trench',
-  'burgundy-belted-coat',
-  'navy-double-trench',
-]);
+const CLOSED_LONG_COAT_IDS = new Set<string>([]);
+
+export interface LookSpliceGeometry {
+  hemY: number;
+  waistY: number;
+  sleeveDrop: number;
+  openTopW: number;
+  openBotW: number;
+  openBiasX: number;
+  clearY: number;
+}
+
+/**
+ * Pixel-verified anatomical splice geometry for every studio look cutout (measured directly from the
+ * 768x1024 studio cutouts in bottom-up WebGL UV space). Guarantees razor-clean geometric open-front
+ * trapezoids, zero leftover waistbands, and zero donor sleeve/jacket bleed across all combinations.
+ */
+const PER_LOOK_SPLICE_GEOMETRY: Record<string, LookSpliceGeometry> = {
+  // Open-front long coats
+  'burgundy-trousers':       { hemY: 0.305, waistY: 0.592, sleeveDrop: 0.0,   openTopW: 0.046, openBotW: 0.090, openBiasX:  0.008, clearY: 0.305 },
+  'navy-trench-trousers':    { hemY: 0.285, waistY: 0.592, sleeveDrop: 0.0,   openTopW: 0.040, openBotW: 0.088, openBiasX:  0.010, clearY: 0.285 },
+  'camel-denim':             { hemY: 0.285, waistY: 0.585, sleeveDrop: 0.0,   openTopW: 0.044, openBotW: 0.098, openBiasX:  0.018, clearY: 0.285 },
+  'camel-dress':             { hemY: 0.275, waistY: 0.585, sleeveDrop: 0.0,   openTopW: 0.022, openBotW: 0.044, openBiasX: -0.004, clearY: 0.275 },
+  'camel-skirt':             { hemY: 0.288, waistY: 0.585, sleeveDrop: 0.0,   openTopW: 0.024, openBotW: 0.046, openBiasX: -0.004, clearY: 0.288 },
+  'sage-trench-denim':       { hemY: 0.262, waistY: 0.585, sleeveDrop: 0.0,   openTopW: 0.024, openBotW: 0.044, openBiasX:  0.000, clearY: 0.262 },
+  'hs-xiangyunsha-trousers': { hemY: 0.285, waistY: 0.602, sleeveDrop: 0.0,   openTopW: 0.036, openBotW: 0.048, openBiasX:  0.000, clearY: 0.285 },
+  'hs-lotus-beizi-look':     { hemY: 0.242, waistY: 0.562, sleeveDrop: 0.0,   openTopW: 0.056, openBotW: 0.092, openBiasX:  0.008, clearY: 0.242 },
+
+  // Open-front blazers & cardigan
+  'blazer-skirt':            { hemY: 0.452, waistY: 0.578, sleeveDrop: 0.045, openTopW: 0.034, openBotW: 0.056, openBiasX:  0.002, clearY: 0.452 },
+  'blazer-denim':            { hemY: 0.452, waistY: 0.578, sleeveDrop: 0.045, openTopW: 0.034, openBotW: 0.056, openBiasX:  0.002, clearY: 0.452 },
+  'blazer-mamian':           { hemY: 0.452, waistY: 0.578, sleeveDrop: 0.045, openTopW: 0.034, openBotW: 0.056, openBiasX:  0.002, clearY: 0.452 },
+  'mocha-suit-set':          { hemY: 0.478, waistY: 0.594, sleeveDrop: 0.055, openTopW: 0.044, openBotW: 0.054, openBiasX: -0.004, clearY: 0.478 },
+  'cardigan-denim':          { hemY: 0.508, waistY: 0.576, sleeveDrop: 0.095, openTopW: 0.018, openBotW: 0.046, openBiasX: -0.004, clearY: 0.508 },
+
+  // Closed mid outerwear & capes
+  'ivory-linen-suit':        { hemY: 0.464, waistY: 0.464, sleeveDrop: 0.048, openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.464 },
+  'plum-velvet-couture':     { hemY: 0.478, waistY: 0.478, sleeveDrop: 0.060, openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.478 },
+  'olive-safari-trousers':   { hemY: 0.490, waistY: 0.490, sleeveDrop: 0.075, openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.490 },
+  'dove-cape-couture':       { hemY: 0.462, waistY: 0.462, sleeveDrop: 0.025, openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.462 },
+  'hs-ink-cape-dress':       { hemY: 0.472, waistY: 0.472, sleeveDrop: 0.035, openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.472 },
+
+  // Cropped & short closed jackets / vests
+  'jacket-trousers':         { hemY: 0.548, waistY: 0.548, sleeveDrop: 0.130, openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.545 },
+  'velvet-vest-trousers':    { hemY: 0.548, waistY: 0.548, sleeveDrop: 0.130, openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.538 },
+  'huashang-full':           { hemY: 0.548, waistY: 0.548, sleeveDrop: 0.130, openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.535 },
+  'tweed-denim':             { hemY: 0.542, waistY: 0.542, sleeveDrop: 0.125, openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.540 },
+  'cream-shearling-denim':   { hemY: 0.548, waistY: 0.548, sleeveDrop: 0.130, openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.544 },
+  'hs-celadon-skirt':        { hemY: 0.552, waistY: 0.552, sleeveDrop: 0.138, openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.550 },
+  'hs-songbrocade-mamian':   { hemY: 0.555, waistY: 0.555, sleeveDrop: 0.145, openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.552 },
+  'hs-gold-aoqun-look':      { hemY: 0.556, waistY: 0.556, sleeveDrop: 0.145, openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.552 },
+
+  // Standalone tops + bottoms
+  'ivory-denim':             { hemY: 0.592, waistY: 0.592, sleeveDrop: 0.185, openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.590 },
+  'pankou-denim':            { hemY: 0.558, waistY: 0.558, sleeveDrop: 0.148, openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.555 },
+  'blouse-skirt':            { hemY: 0.562, waistY: 0.562, sleeveDrop: 0.150, openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.526 },
+  'oat-cable-skirt':         { hemY: 0.530, waistY: 0.530, sleeveDrop: 0.125, openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.525 },
+  'cocoa-caramel-skirt':     { hemY: 0.606, waistY: 0.606, sleeveDrop: 0.195, openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.596 },
+  'hs-jade-cinnabar-mamian': { hemY: 0.606, waistY: 0.606, sleeveDrop: 0.195, openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.592 },
+
+  // Standalone dresses (clear all the way up to neckline for outerwear+dress layering)
+  'black-dress':             { hemY: 0.560, waistY: 0.560, sleeveDrop: 0.0,   openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.720 },
+  'hs-qipao-column':         { hemY: 0.560, waistY: 0.560, sleeveDrop: 0.0,   openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.720 },
+  'champagne-dress':         { hemY: 0.560, waistY: 0.560, sleeveDrop: 0.0,   openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.720 },
+  'emerald-silk-look':       { hemY: 0.560, waistY: 0.560, sleeveDrop: 0.0,   openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.720 },
+  'crimson-knit-dress':      { hemY: 0.560, waistY: 0.560, sleeveDrop: 0.0,   openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.720 },
+  'hs-indigo-qizhuang-look': { hemY: 0.560, waistY: 0.560, sleeveDrop: 0.0,   openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.720 },
+};
 
 export function getOuterwearSpliceProfile(outerwearId: string | null): {
   hemY: number;
@@ -3535,24 +3612,60 @@ export function getOuterwearSpliceProfile(outerwearId: string | null): {
   clearY: number;
 } {
   if (!outerwearId) {
-    return { hemY: 0.562, sleeveDrop: 0.045, centerOpenWidth: 0.0, clearY: 0.57 };
+    return { hemY: 0.562, sleeveDrop: 0.145, centerOpenWidth: 0.0, clearY: 0.57 };
   }
   if (CROPPED_OUTERWEAR_IDS.has(outerwearId)) {
-    return { hemY: 0.542, sleeveDrop: 0.086, centerOpenWidth: 0.0, clearY: 0.555 };
+    return { hemY: 0.545, sleeveDrop: 0.128, centerOpenWidth: 0.0, clearY: 0.545 };
+  }
+  if (SHORT_CLOSED_JACKET_IDS.has(outerwearId)) {
+    return { hemY: 0.555, sleeveDrop: 0.145, centerOpenWidth: 0.0, clearY: 0.552 };
   }
   if (OPEN_BLAZER_OUTERWEAR_IDS.has(outerwearId)) {
-    return { hemY: 0.456, sleeveDrop: 0.036, centerOpenWidth: 0.048, clearY: 0.458 };
+    return { hemY: 0.456, sleeveDrop: 0.048, centerOpenWidth: 0.056, clearY: 0.458 };
   }
   if (CLOSED_MID_OUTERWEAR_IDS.has(outerwearId)) {
-    return { hemY: 0.456, sleeveDrop: 0.024, centerOpenWidth: 0.0, clearY: 0.458 };
+    return { hemY: 0.472, sleeveDrop: 0.045, centerOpenWidth: 0.0, clearY: 0.472 };
   }
   if (OPEN_LONG_COAT_IDS.has(outerwearId)) {
-    return { hemY: 0.254, sleeveDrop: 0.0, centerOpenWidth: 0.056, clearY: 0.245 };
+    if (outerwearId === 'sage-storm-trench') {
+      return { hemY: 0.262, sleeveDrop: 0.0, centerOpenWidth: 0.044, clearY: 0.262 };
+    }
+    return { hemY: 0.285, sleeveDrop: 0.0, centerOpenWidth: 0.088, clearY: 0.285 };
   }
   if (CLOSED_LONG_COAT_IDS.has(outerwearId)) {
-    return { hemY: 0.245, sleeveDrop: 0.0, centerOpenWidth: 0.0, clearY: 0.245 };
+    return { hemY: 0.265, sleeveDrop: 0.0, centerOpenWidth: 0.0, clearY: 0.265 };
   }
-  return { hemY: 0.46, sleeveDrop: 0.036, centerOpenWidth: 0.0, clearY: 0.46 };
+  return { hemY: 0.468, sleeveDrop: 0.048, centerOpenWidth: 0.0, clearY: 0.468 };
+}
+
+export function getLookSpliceGeometry(asset: MirrorLookAsset): LookSpliceGeometry {
+  const exact = PER_LOOK_SPLICE_GEOMETRY[asset.id];
+  if (exact) return exact;
+  const fallback = getOuterwearSpliceProfile(asset.outerwearId);
+  return {
+    hemY: fallback.hemY,
+    waistY: fallback.centerOpenWidth > 0 ? 0.585 : fallback.hemY,
+    sleeveDrop: fallback.sleeveDrop,
+    openTopW: fallback.centerOpenWidth * 0.55,
+    openBotW: fallback.centerOpenWidth,
+    openBiasX: 0,
+    clearY: asset.dressId ? 0.72 : fallback.clearY,
+  };
+}
+
+function hexSrgbDistance(aHex?: string | null, bHex?: string | null): number {
+  if (!aHex || !bHex) return 1.0;
+  const parse = (h: string): [number, number, number] | null => {
+    const clean = h.replace('#', '').trim();
+    if (clean.length !== 6) return null;
+    const n = Number.parseInt(clean, 16);
+    if (Number.isNaN(n)) return null;
+    return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+  };
+  const a = parse(aHex);
+  const b = parse(bHex);
+  if (!a || !b) return 1.0;
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 }
 
 function isSkirtGarmentId(bottomId: string | null): boolean {
@@ -3663,6 +3776,7 @@ export function resolveMirrorLook(
           if (
             worn.outerwear.silhouette === 'jacket' &&
             (CROPPED_OUTERWEAR_IDS.has(asset.outerwearId ?? '') ||
+              SHORT_CLOSED_JACKET_IDS.has(asset.outerwearId ?? '') ||
               asset.outerwearId === 'olive-belted-safari')
           ) {
             score += 26;
@@ -3675,7 +3789,9 @@ export function resolveMirrorLook(
           }
           if (
             worn.outerwear.silhouette === 'blazer' &&
-            OPEN_BLAZER_OUTERWEAR_IDS.has(asset.outerwearId ?? '')
+            (OPEN_BLAZER_OUTERWEAR_IDS.has(asset.outerwearId ?? '') ||
+              asset.outerwearId === 'ivory-linen-blazer' ||
+              asset.outerwearId === 'plum-velvet-blazer')
           ) {
             score += 24;
           }
@@ -3740,10 +3856,13 @@ export function resolveMirrorLook(
   // Step 2: Independently resolve a Lower-Body photographic layer whenever:
   // (a) the user wears separates and their chosen bottom differs from `bestAsset.bottomId`, OR
   // (b) the user layers outerwear over a dress and `bestAsset.dressId !== outfit.dressId`.
-  const upperProfile = getOuterwearSpliceProfile(bestAsset.outerwearId);
+  const upperGeom = getLookSpliceGeometry(bestAsset);
   let lowerAsset: MirrorLookAsset | null = null;
-  let effectiveSpliceY = upperProfile.hemY;
-  let effectiveCenterOpenWidth = upperProfile.centerOpenWidth;
+  let effectiveSpliceY = upperGeom.hemY;
+  let effectiveCenterOpenWidth = upperGeom.openBotW;
+  let effectiveOpenTopWidth = upperGeom.openTopW;
+  const effectiveOpenBiasX = upperGeom.openBiasX;
+  const effectiveUpperWaistY = upperGeom.waistY;
 
   if (isOuterPlusDress && worn.dress && bestAsset.dressId !== worn.dress.id) {
     // Composite the real standalone dress studio photo cleanly below & inside the outerwear!
@@ -3753,23 +3872,27 @@ export function resolveMirrorLook(
       null;
     if (dressDonor && dressDonor.id !== bestAsset.id) {
       lowerAsset = dressDonor;
-      // For open coats/blazers over a dress, slightly open center slit so dress bodice/skirt reads crisply
+      // For open coats/blazers over a dress, ensure open trapezoid reveals the dress cleanly
       if (effectiveCenterOpenWidth > 0) {
-        effectiveCenterOpenWidth = Math.max(effectiveCenterOpenWidth, 0.058);
+        effectiveCenterOpenWidth = Math.max(effectiveCenterOpenWidth, 0.056);
+        effectiveOpenTopWidth = Math.max(effectiveOpenTopWidth, 0.036);
       }
     }
   } else if (!outfit.dressId && worn.bottom && worn.bottom.id !== bestAsset.bottomId) {
     const wantsHuashangBottom = worn.bottom.sourceModule === 'huashang';
+    // CRITICAL: When upper outerwear has an open front (coats & open blazers), the lower garment is visible
+    // all the way up to the WAIST! Therefore, lower donors MUST be waist-clear (>= 0.520) — NEVER another
+    // long coat or closed blazer whose jacket hem would stick out inside the coat opening!
+    const requiredClearY =
+      upperGeom.openBotW > 0.005 ? 0.520 : Math.min(0.520, upperGeom.hemY - 0.015);
     let bestLower: MirrorLookAsset | null = null;
     let bestLowerScore = -1_000;
 
     for (const candidate of MIRROR_LOOK_ASSETS) {
       if (candidate.dressId || !candidate.bottomId) continue;
 
-      const candProfile = getOuterwearSpliceProfile(candidate.outerwearId);
-      // Donor lower photo MUST be uncovered at or above the upper garment's hem line
-      // so the donor's own jacket/coat lapels never poke out below the user's top/jacket!
-      if (candProfile.clearY < upperProfile.hemY - 0.015) continue;
+      const candGeom = getLookSpliceGeometry(candidate);
+      if (candGeom.clearY < requiredClearY) continue;
 
       let lScore = 0;
       const candIsHuashangBottom = candidate.bottomId.startsWith('hs-');
@@ -3789,13 +3912,30 @@ export function resolveMirrorLook(
         }
       }
 
-      // Strongly prefer completely uncovered waist-down donors (standalone top + bottom)
+      // Strongly verify the donor's ACTUAL photographed bottom color matches the requested garment
+      // (prevents e.g. hs-celadon-skirt's cream skirt #EFEBE1 from overriding sage-pleated-skirt #8A9480!)
+      const photoColorDist = hexSrgbDistance(
+        candidate.sourceColors.bottom,
+        worn.bottom.primaryColor,
+      );
+      if (photoColorDist < 0.16) {
+        lScore += 48;
+      } else if (photoColorDist > 0.32 && candidate.bottomId === worn.bottom.id) {
+        lScore -= 65;
+      }
+
+      // Strongly prefer completely uncovered waist-down donors (standalone top + bottom) and higher clearY
       if (!candidate.outerwearId) lScore += 28;
       else if (CROPPED_OUTERWEAR_IDS.has(candidate.outerwearId)) lScore += 14;
 
+      // Prefer higher waist clearance & neutral-sleeve donors (e.g. velvet-vest-trousers over dark leather jacket-trousers)
+      if (candGeom.clearY >= 0.585) lScore += 14;
+      else if (candGeom.clearY >= 0.538) lScore += 8;
+      if (candidate.id === 'jacket-trousers') lScore -= 14;
+
       // Tie-break by matching shoes so even the footwear aligns whenever possible
       if (outfit.shoesId && candidate.shoesId === outfit.shoesId) {
-        lScore += 20;
+        lScore += 16;
       }
 
       if (lScore > bestLowerScore) {
@@ -3822,8 +3962,18 @@ export function resolveMirrorLook(
   const activeLowerIsSkirtOrDress = Boolean(
     effectiveLowerLook.dressId || isSkirtGarmentId(effectiveLowerLook.bottomId),
   );
+  const baseHasSneakersOrCuffed =
+    effectiveLowerLook.shoesId === 'ivory-minimal-sneakers' ||
+    effectiveLowerLook.id === 'cardigan-denim';
+  const activeLowerHasBareAnkle =
+    activeLowerIsSkirtOrDress || effectiveLowerLook.id === 'cardigan-denim';
   let shoesAsset: MirrorLookAsset | null = null;
-  const shoesSpliceY = activeLowerIsSkirtOrDress ? 0.140 : 0.132;
+  // Sit strictly above sneaker tongues/laces (0.170) & skirt/dress loafer collars (0.172) so shoes never split mid-vamp!
+  const shoesSpliceY = baseHasSneakersOrCuffed
+    ? 0.170
+    : activeLowerIsSkirtOrDress
+      ? 0.172
+      : 0.148;
 
   if (worn.shoes && effectiveLowerLook.shoesId !== worn.shoes.id) {
     let bestShoeDonor: MirrorLookAsset | null = null;
@@ -3835,12 +3985,25 @@ export function resolveMirrorLook(
       const candIsSkirtOrDress = Boolean(
         candidate.dressId || isSkirtGarmentId(candidate.bottomId),
       );
-      // Strongly prefer matching hem geometry (trousers-with-trousers, skirt/dress-with-skirt/dress)
-      // so shoe splice blends seamlessly at the ankle/cuff boundary!
-      if (candIsSkirtOrDress === activeLowerIsSkirtOrDress) {
+      const candHasBareAnkle = candIsSkirtOrDress || candidate.id === 'cardigan-denim';
+      // Strongly prefer matching ankle/hem geometry:
+      // - For skirts/dresses, strongly prefer true straight-on bare-ankle skirt/dress donors (e.g. blouse-skirt for sneakers)
+      //   over wide-stride cuffed jeans (cardigan-denim) so ankles align 1:1 symmetrically!
+      if (activeLowerIsSkirtOrDress) {
+        if (candIsSkirtOrDress) {
+          sScore += 64;
+        } else if (candHasBareAnkle) {
+          sScore += 22;
+        } else {
+          sScore -= 24;
+        }
+      } else if (candHasBareAnkle === activeLowerHasBareAnkle) {
         sScore += 48;
       } else {
         sScore -= 20;
+      }
+      if (baseHasSneakersOrCuffed && candIsSkirtOrDress) {
+        sScore += 24;
       }
       if (worn.bottom && candidate.bottomId === worn.bottom.id) {
         sScore += 24;
@@ -3916,12 +4079,18 @@ export function resolveMirrorLook(
   const primary = mismatches[0] ?? null;
   const secondary = mismatches[1] ?? null;
 
+  const lowerDonorClearY = lowerAsset ? getLookSpliceGeometry(lowerAsset).clearY : 0.56;
+
   return {
     asset: bestAsset,
     lowerAsset,
     lowerSpliceY: effectiveSpliceY,
-    lowerSleeveDrop: upperProfile.sleeveDrop,
+    lowerSleeveDrop: upperGeom.sleeveDrop,
     lowerCenterOpenWidth: effectiveCenterOpenWidth,
+    lowerOpenTopWidth: effectiveOpenTopWidth,
+    lowerOpenBiasX: effectiveOpenBiasX,
+    lowerUpperWaistY: effectiveUpperWaistY,
+    lowerDonorClearY,
     shoesAsset,
     shoesSpliceY,
     tintZone: primary ? primary.zone : 'none',

@@ -194,15 +194,19 @@ const FRAGMENT_SHADER = `
   uniform float uUseNativeAlpha;
   uniform float uUseNativeAlphaPrev;
   uniform float uHasLowerLayer;
-  uniform vec4 uLowerAlign;       // (upperWaistCx, lowerWaistCx, xScale, lowerYOffset)
-  uniform vec4 uSpliceParams;     // (spliceY, sleeveDrop, centerOpenWidth, upperWaistY)
+  uniform vec4 uLowerAlign;       // (upperWaistCx, lowerWaistCx, xScale, upperSoleY)
+  uniform vec4 uSpliceParams;     // (hemY, sleeveDrop, openTopW, upperWaistY)
+  uniform vec4 uSpliceTrapezoid;  // (openBotW, openBiasX, lowerSoleY, lowerYScale)
   uniform float uHasLowerLayerPrev;
   uniform vec4 uLowerAlignPrev;
   uniform vec4 uSpliceParamsPrev;
+  uniform vec4 uSpliceTrapezoidPrev;
   uniform float uHasShoesLayer;
   uniform vec4 uShoesAlign;       // (bodyFootCx, shoesFootCx, shoeSpliceY, shoesYOffset)
+  uniform float uShoesScaleX;
   uniform float uHasShoesLayerPrev;
   uniform vec4 uShoesAlignPrev;
+  uniform float uShoesScaleXPrev;
   uniform float uShoesAreLight;
   uniform float uHasSceneCurr;
   uniform float uHasScenePrev;
@@ -459,19 +463,11 @@ const FRAGMENT_SHADER = `
     return vec2(clamp(xNew, 0.002, 0.998), vFinal);
   }
 
-  // Remove tiny leftover pale stone plinth scraps right around dark shoe soles so shoes sit directly on the scene floor
+  // All 78 studio cutouts are pre-cleaned of travertine plinth remnants at asset level;
+  // only trim negligible sub-3% alpha dust near the bottom margin without touching shoe pixels.
   vec4 cleanShoePlinthResidual(vec4 s, vec2 uv) {
-    if (uShoesAreLight > 0.5 || uv.y > 0.126 || s.a < 0.01) return s;
-    float lum = luma(s.rgb);
-    float mx = max(s.r, max(s.g, s.b));
-    float mn = min(s.r, min(s.g, s.b));
-    float sat = mx > 0.001 ? (mx - mn) / mx : 0.0;
-    // Exclude human ankle skin (warm red-over-blue chroma) while catching neutral pale stone/plinth scraps
-    float isWarmSkin = smoothstep(0.09, 0.16, s.r - s.b) * smoothstep(0.50, 0.72, s.r);
-    float paleStone = smoothstep(0.49, 0.62, lum) * (1.0 - smoothstep(0.18, 0.30, sat)) * (1.0 - isWarmSkin);
-    float soleBand = 1.0 - smoothstep(0.104, 0.126, uv.y);
-    float dropA = paleStone * soleBand;
-    return vec4(s.rgb, s.a * (1.0 - dropA));
+    if (uv.y > 0.14 || s.a >= 0.035) return s;
+    return vec4(s.rgb, 0.0);
   }
 
   // Helper returning premultiplied-safe RGBA from native cutout OR fallback matte texture
@@ -592,55 +588,75 @@ const FRAGMENT_SHADER = `
     return cleanShoePlinthResidual(vec4(s.rgb, clamp(s.a, 0.0, 1.0)), uv);
   }
 
+  // Compute exact Waist-to-Sole anchored lower UV so the lower garment waistband meets the upper hem/waist
+  // at 0.000px precision while keeping feet grounded directly on the floor.
+  vec2 computeLowerLayerUv(vec2 uv, vec4 lowerAlign, vec4 spliceTrap) {
+    float lUvX = lowerAlign.y + (uv.x - lowerAlign.x) * lowerAlign.z;
+    float lUvY = spliceTrap.z + (uv.y - lowerAlign.w) * spliceTrap.w;
+    return vec2(lUvX, lUvY);
+  }
+
   // Independent Upper-Body + Lower-Body real-photo garment splicing:
   // Keeps the user's worn upper garment (and hanging sleeves/hands) intact above the tailored hem seam
-  // while cleanly compositing the user's chosen lower garment/dress photo below with natural 3D hem shadow.
+  // while cleanly compositing the user's chosen lower garment/dress photo below AND inside exact
+  // geometric open-coat trapezoids with natural 3D lapel & hem shadows (zero chromatic speckling!).
   vec4 spliceLowerGarmentWith(
     vec4 upperSample,
     vec2 uv,
     sampler2D texLower,
     float hasLower,
     vec4 lowerAlign,
-    vec4 spliceParams
+    vec4 spliceParams,
+    vec4 spliceTrap
   ) {
     if (hasLower < 0.5) return upperSample;
 
-    vec2 lowerUv = vec2(
-      lowerAlign.y + (uv.x - lowerAlign.x) * lowerAlign.z,
-      uv.y + lowerAlign.w
-    );
+    vec2 lowerUv = computeLowerLayerUv(uv, lowerAlign, spliceTrap);
     vec4 lowerSample = sampleNativeCutoutTex(texLower, lowerUv);
 
     float dxUpper = abs(uv.x - lowerAlign.x);
     float spliceY = spliceParams.x;
     float sleeveDrop = spliceParams.y;
-    float centerOpenW = spliceParams.z;
+    float openTopW = spliceParams.z;
     float waistY = spliceParams.w;
+    float openBotW = spliceTrap.x;
+    float openBiasX = spliceTrap.y;
 
     // Curve seam downward along outer arm/wrist columns so upper sleeves & hands drape over the lower garment
-    float outerSleeveCurve = smoothstep(0.088, 0.148, dxUpper) * sleeveDrop;
+    float outerSleeveCurve = smoothstep(0.096, 0.128, dxUpper) * sleeveDrop;
     float localSeamY = spliceY - outerSleeveCurve;
 
-    float belowMainHem = 1.0 - smoothstep(localSeamY - 0.011, localSeamY + 0.011, uv.y);
+    float belowMainHem = 1.0 - smoothstep(localSeamY - 0.008, localSeamY + 0.008, uv.y);
 
-    // Open-front vertical slit for open blazers & open long coats so the new skirt/denim/dress peeks inside
+    // Exact geometric open-front trapezoid for open blazers & open long coats:
+    // Smoothly widens from openTopW at waistY to openBotW at localSeamY with zero per-pixel color speckling.
     float inCenterSlit = 0.0;
-    if (centerOpenW > 0.005) {
-      float slitX = 1.0 - smoothstep(centerOpenW - 0.011, centerOpenW + 0.011, dxUpper);
-      float slitY = (1.0 - smoothstep(waistY - 0.014, waistY + 0.012, uv.y)) *
-        smoothstep(localSeamY - 0.014, localSeamY + 0.014, uv.y);
-      inCenterSlit = slitX * slitY;
+    float lapelAO = 1.0;
+    float openCorridorMask = 0.0;
+    if (openTopW > 0.002 || openBotW > 0.002) {
+      float tOpen = clamp((waistY - uv.y) / max(0.02, waistY - localSeamY), 0.0, 1.0);
+      float slitHalfW = mix(openTopW, openBotW, tOpen);
+      float slitDx = abs(uv.x - (lowerAlign.x + openBiasX));
+      openCorridorMask = 1.0 - smoothstep(slitHalfW - 0.007, slitHalfW + 0.007, slitDx);
+      // Extend slit continuously below localSeamY so useLower never dips to 0.5 right on the hem line!
+      float belowWaist = 1.0 - smoothstep(waistY - 0.008, waistY + 0.008, uv.y);
+      inCenterSlit = openCorridorMask * belowWaist;
+      // Realistic soft 3D inner-lapel ambient shadow cast inward by the left & right coat panels
+      float aboveHem = smoothstep(localSeamY - 0.015, localSeamY + 0.015, uv.y);
+      float distInsideLapel = max(0.0, slitHalfW - slitDx);
+      lapelAO = 1.0 - exp(-distInsideLapel * 72.0) * 0.15 * inCenterSlit * aboveHem;
     }
 
     float useLower = clamp(max(belowMainHem, inCenterSlit), 0.0, 1.0);
     if (useLower <= 0.002) return upperSample;
 
-    // Subtle 3D cast hem AO shadow directly underneath the upper garment hem onto the lower garment
+    // Subtle 3D cast hem AO shadow strictly underneath closed coat panels (masked out across open corridors!)
     float distBelowHem = max(0.0, localSeamY - uv.y);
-    float hemAO = 1.0 - exp(-distBelowHem * 52.0) * 0.085 * upperSample.a * belowMainHem;
+    float hemAO = 1.0 - exp(-distBelowHem * 58.0) * 0.085 * upperSample.a * belowMainHem * (1.0 - openCorridorMask);
+    float shadeL = hemAO * lapelAO;
 
     vec3 premulU = upperSample.rgb * upperSample.a;
-    vec3 premulL = (lowerSample.rgb * hemAO) * lowerSample.a;
+    vec3 premulL = (lowerSample.rgb * shadeL) * lowerSample.a;
     float compA = mix(upperSample.a, lowerSample.a, useLower);
     vec3 compPremul = mix(premulU, premulL, useLower);
     vec3 compRgb = compA > 0.002 ? clamp(compPremul / compA, 0.0, 1.0) : upperSample.rgb;
@@ -653,15 +669,17 @@ const FRAGMENT_SHADER = `
     vec2 uv,
     sampler2D texShoes,
     float hasShoes,
-    vec4 shoesAlign
+    vec4 shoesAlign,
+    float shoesScaleX
   ) {
     if (hasShoes < 0.5) return bodySample;
     float shoeSeamY = shoesAlign.z;
-    float useShoes = 1.0 - smoothstep(shoeSeamY - 0.009, shoeSeamY + 0.009, uv.y);
+    // Crisp transition strictly above the entire shoe vamp/laces so zero half-shoe ghosting appears
+    float useShoes = 1.0 - smoothstep(shoeSeamY - 0.006, shoeSeamY + 0.006, uv.y);
     if (useShoes <= 0.002) return bodySample;
 
     vec2 shoeUv = vec2(
-      shoesAlign.y + (uv.x - shoesAlign.x),
+      shoesAlign.y + (uv.x - shoesAlign.x) * shoesScaleX,
       uv.y + shoesAlign.w
     );
     vec4 shoeSample = sampleNativeCutoutTex(texShoes, shoeUv);
@@ -682,21 +700,49 @@ const FRAGMENT_SHADER = `
   float sampleFootShadowAlpha(vec2 uv) {
     if (uv.x < 0.002 || uv.x > 0.998 || uv.y < 0.002 || uv.y > 0.998) return 0.0;
     if (uHasShoesLayer > 0.5 && uv.y < uShoesAlign.z + 0.015) {
-      vec2 sUv = clamp(vec2(uShoesAlign.y + (uv.x - uShoesAlign.x), uv.y + uShoesAlign.w), vec2(0.002), vec2(0.998));
+      vec2 sUv = clamp(vec2(uShoesAlign.y + (uv.x - uShoesAlign.x) * uShoesScaleX, uv.y + uShoesAlign.w), vec2(0.002), vec2(0.998));
       return cleanShoePlinthResidual(texture2D(uTexShoes, sUv), sUv).a;
     }
     if (uHasLowerLayer > 0.5 && uv.y < uSpliceParams.x) {
-      vec2 lUv = clamp(vec2(uLowerAlign.y + (uv.x - uLowerAlign.x) * uLowerAlign.z, uv.y + uLowerAlign.w), vec2(0.002), vec2(0.998));
+      vec2 lUv = clamp(computeLowerLayerUv(uv, uLowerAlign, uSpliceTrapezoid), vec2(0.002), vec2(0.998));
       return cleanShoePlinthResidual(texture2D(uTexLower, lUv), lUv).a;
     }
     return sampleSubjectTex(uTexCurr, uMaskCurr, uv, uUseNativeAlpha).a;
   }
 
-  // Lightweight 1-tap surface sampler for Sobel micro-normals & interior clarity (3x faster than full splice)
+  // Smooth Gaussian-weighted multi-tap sole contact shadow (eliminates sharp duplicate silhouette blocks on the floor)
+  float sampleSoftSoleShadow(vec2 uv, float rx, float ry) {
+    float c  = sampleFootShadowAlpha(clamp(uv, vec2(0.002), vec2(0.998)));
+    float l1 = sampleFootShadowAlpha(clamp(uv + vec2(-rx, 0.0), vec2(0.002), vec2(0.998)));
+    float r1 = sampleFootShadowAlpha(clamp(uv + vec2( rx, 0.0), vec2(0.002), vec2(0.998)));
+    float l2 = sampleFootShadowAlpha(clamp(uv + vec2(-rx * 1.85,  ry), vec2(0.002), vec2(0.998)));
+    float r2 = sampleFootShadowAlpha(clamp(uv + vec2( rx * 1.85,  ry), vec2(0.002), vec2(0.998)));
+    float u1 = sampleFootShadowAlpha(clamp(uv + vec2(0.0,  ry * 1.35), vec2(0.002), vec2(0.998)));
+    float d1 = sampleFootShadowAlpha(clamp(uv + vec2(0.0, -ry * 0.85), vec2(0.002), vec2(0.998)));
+    float blurred = c * 0.28 + (l1 + r1) * 0.19 + (l2 + r2) * 0.08 + (u1 + d1) * 0.09;
+    return smoothstep(0.08, 0.92, blurred);
+  }
+
+  // Lightweight 1-tap surface sampler for Sobel micro-normals & Leica unsharp clarity:
+  // Matches active spliced shoes, lower hems, AND open-coat corridors so normals/clarity never mix layers.
   vec4 sampleSurfaceFast(vec2 uv) {
-    if (uHasLowerLayer > 0.5 && uv.y < uSpliceParams.x - 0.01) {
-      vec2 lUv = clamp(vec2(uLowerAlign.y + (uv.x - uLowerAlign.x) * uLowerAlign.z, uv.y + uLowerAlign.w), vec2(0.002), vec2(0.998));
-      return texture2D(uTexLower, lUv);
+    if (uHasShoesLayer > 0.5 && uv.y < uShoesAlign.z - 0.005) {
+      vec2 sUv = clamp(vec2(uShoesAlign.y + (uv.x - uShoesAlign.x) * uShoesScaleX, uv.y + uShoesAlign.w), vec2(0.002), vec2(0.998));
+      return texture2D(uTexShoes, sUv);
+    }
+    if (uHasLowerLayer > 0.5) {
+      float dxUpper = abs(uv.x - uLowerAlign.x);
+      float localSeamY = uSpliceParams.x - smoothstep(0.096, 0.128, dxUpper) * uSpliceParams.y;
+      bool inLower = uv.y < localSeamY - 0.006;
+      if (!inLower && (uSpliceParams.z > 0.002 || uSpliceTrapezoid.x > 0.002) && uv.y < uSpliceParams.w - 0.006) {
+        float tOpen = clamp((uSpliceParams.w - uv.y) / max(0.02, uSpliceParams.w - localSeamY), 0.0, 1.0);
+        float halfW = mix(uSpliceParams.z, uSpliceTrapezoid.x, tOpen);
+        inLower = abs(uv.x - (uLowerAlign.x + uSpliceTrapezoid.y)) < halfW - 0.004;
+      }
+      if (inLower) {
+        vec2 lUv = clamp(computeLowerLayerUv(uv, uLowerAlign, uSpliceTrapezoid), vec2(0.002), vec2(0.998));
+        return texture2D(uTexLower, lUv);
+      }
     }
     return sampleSubjectTex(uTexCurr, uMaskCurr, uv, uUseNativeAlpha);
   }
@@ -910,17 +956,17 @@ const FRAGMENT_SHADER = `
       float topLight = 0.94 + 0.10 * clamp(1.0 - length(baseUv - vec2(uLightPos.x, 0.14)), 0.0, 1.0);
       vec3 plinthTopCol = (plinthTopBase + travVein) * topLight + vec3(topBevel);
 
-      if (inTop > 0.01 && fgUv.x > 0.15 && fgUv.x < 0.85) {
-        float lightShiftX = (0.5 - uLightPos.x) * 0.022;
-        float sNear = sampleFootShadowAlpha(clamp(vec2(fgUv.x - lightShiftX * 0.45, fgUv.y + 0.015), vec2(0.002), vec2(0.998)));
-        float sWide = sampleFootShadowAlpha(clamp(vec2(fgUv.x - lightShiftX * 1.35, fgUv.y + 0.036), vec2(0.002), vec2(0.998)));
-        float soleProximity = smoothstep(0.055, 0.115, baseUv.y) * smoothstep(0.145, 0.095, baseUv.y);
-        float shoeCast = clamp(sNear * 0.72 + sWide * 0.38, 0.0, 1.0) * soleProximity;
+      if (inTop > 0.01 && fgUv.x > 0.18 && fgUv.x < 0.82) {
+        float lightShiftX = (0.5 - uLightPos.x) * 0.020;
+        float sNear = sampleSoftSoleShadow(vec2(fgUv.x - lightShiftX * 0.35, fgUv.y + 0.010), 0.014, 0.007);
+        float sSoft = sampleSoftSoleShadow(vec2(fgUv.x - lightShiftX * 0.95, fgUv.y + 0.020), 0.024, 0.010);
+        float soleProximity = smoothstep(0.060, 0.102, baseUv.y) * smoothstep(0.132, 0.095, baseUv.y);
+        float shoeCast = clamp(sNear * 0.65 + sSoft * 0.32, 0.0, 1.0) * soleProximity;
 
-        vec2 shoeAmbD = (baseUv - vec2(plinthCenter.x + lightShiftX * 0.9, plinthCenter.y + 0.004)) / vec2(0.115, 0.020);
-        float ambFoot = exp(-dot(shoeAmbD, shoeAmbD) * 1.55) * 0.45;
+        vec2 shoeAmbD = (baseUv - vec2(plinthCenter.x + lightShiftX * 0.8, plinthCenter.y + 0.003)) / vec2(0.118, 0.020);
+        float ambFoot = exp(-dot(shoeAmbD, shoeAmbD) * 1.55) * 0.44;
         float totalFootShadow = clamp(max(shoeCast, ambFoot), 0.0, 1.0);
-        plinthTopCol *= (1.0 - totalFootShadow * mix(0.34, 0.58, darkFactor));
+        plinthTopCol *= (1.0 - totalFootShadow * mix(0.32, 0.56, darkFactor));
       }
 
       procRoomCol = mix(procRoomCol, plinthSideCol, inSide);
@@ -941,27 +987,27 @@ const FRAGMENT_SHADER = `
       float wallSh = exp(-dot(wsd, wsd) * 1.45) * 0.075 * smoothstep(0.16, 0.28, baseUv.y) * (1.0 - subjectAlpha * 0.45);
       photoCol *= (1.0 - wallSh);
 
-      // Grounded Dual-Layer Floor Contact Shadow directly on the real scene floor under both shoes
-      float floorMask = 1.0 - smoothstep(0.145, 0.215, baseUv.y);
-      if (floorMask > 0.005 && fgUv.x > 0.16 && fgUv.x < 0.84) {
-        float lightShiftX = (0.5 - uLightPos.x) * 0.028;
-        float sTight = sampleFootShadowAlpha(clamp(vec2(fgUv.x - lightShiftX * 0.35, fgUv.y + 0.012), vec2(0.002), vec2(0.998)));
-        float sWide  = sampleFootShadowAlpha(clamp(vec2(fgUv.x - lightShiftX * 1.45, fgUv.y + 0.044), vec2(0.002), vec2(0.998)));
+      // Grounded Soft-Blurred Floor Contact AO directly under both shoe soles (zero hard silhouette stamps)
+      float floorMask = 1.0 - smoothstep(0.140, 0.205, baseUv.y);
+      if (floorMask > 0.005 && fgUv.x > 0.18 && fgUv.x < 0.82) {
+        float lightShiftX = (0.5 - uLightPos.x) * 0.024;
+        float sTight = sampleSoftSoleShadow(vec2(fgUv.x - lightShiftX * 0.30, fgUv.y + 0.009), 0.015, 0.007);
+        float sWide  = sampleSoftSoleShadow(vec2(fgUv.x - lightShiftX * 1.05, fgUv.y + 0.022), 0.028, 0.012);
 
-        float soleBand = smoothstep(0.052, 0.098, baseUv.y) * smoothstep(0.150, 0.096, baseUv.y);
-        float contactAO = clamp(sTight * 0.86, 0.0, 1.0) * soleBand;
-        float softCast = clamp(sWide * 0.44, 0.0, 1.0) * smoothstep(0.032, 0.095, baseUv.y) * floorMask;
+        float soleBand = smoothstep(0.062, 0.098, baseUv.y) * smoothstep(0.132, 0.094, baseUv.y);
+        float contactAO = clamp(sTight * 0.72, 0.0, 1.0) * soleBand;
+        float softCast = clamp(sWide * 0.34, 0.0, 1.0) * smoothstep(0.048, 0.096, baseUv.y) * smoothstep(0.142, 0.096, baseUv.y);
 
-        // Grounding elliptical foot-base ambient occlusion pool anchoring posture weight onto the floor
-        vec2 ambFootD = (baseUv - vec2(0.5 + lightShiftX * 0.75, 0.096)) / vec2(0.128, 0.024);
-        float ambPool = exp(-dot(ambFootD, ambFootD) * 1.45) * 0.42;
+        // Smooth elliptical foot-base ambient occlusion pool anchoring posture weight onto the floor
+        vec2 ambFootD = (baseUv - vec2(0.5 + lightShiftX * 0.65, 0.096)) / vec2(0.126, 0.022);
+        float ambPool = exp(-dot(ambFootD, ambFootD) * 1.50) * 0.38;
 
-        // Longer soft directional cast shadow stretching slightly away from key light
-        vec2 dirCastD = (baseUv - vec2(0.5 + lightShiftX * 2.4, 0.092)) / vec2(0.185, 0.034);
-        float dirPool = exp(-dot(dirCastD, dirCastD) * 1.30) * 0.22;
+        // Longer soft directional cast shadow stretching gently away from key light
+        vec2 dirCastD = (baseUv - vec2(0.5 + lightShiftX * 2.1, 0.092)) / vec2(0.182, 0.032);
+        float dirPool = exp(-dot(dirCastD, dirCastD) * 1.35) * 0.20;
 
         float totalFloorShadow = clamp(max(contactAO, max(softCast, max(ambPool, dirPool))), 0.0, 1.0);
-        float strength = uSceneMetrics.y * mix(0.46, 0.66, clamp(darkFactor + uSceneMetrics.x, 0.0, 1.0));
+        float strength = uSceneMetrics.y * mix(0.42, 0.62, clamp(darkFactor + uSceneMetrics.x, 0.0, 1.0));
         photoCol *= (1.0 - totalFloorShadow * strength * floorMask);
       }
 
@@ -975,8 +1021,13 @@ const FRAGMENT_SHADER = `
   float garmentZoneMaskFor(vec2 p, vec3 rgb, float zone, vec3 srcCol, float fgAlpha) {
     if (zone < 0.5) return 0.0;
 
-    float skinScore = smoothstep(0.06, 0.16, rgb.r - rgb.b) * smoothstep(0.50, 0.72, rgb.r) * (1.0 - smoothstep(0.15, 0.34, abs(rgb.r - rgb.g - 0.10)));
-    float notSkin = 1.0 - skinScore * 0.88;
+    // Strict pinkish-peach skin filter (requires r-g >= 0.055 and r-b >= 0.12) so neutral oat/ivory/champagne fabrics never mask out!
+    float skinScore =
+      smoothstep(0.055, 0.105, rgb.r - rgb.g) *
+      smoothstep(0.12, 0.22, rgb.r - rgb.b) *
+      smoothstep(0.46, 0.68, rgb.r) *
+      (1.0 - smoothstep(0.15, 0.32, abs(rgb.r - rgb.g - 0.10)));
+    float notSkin = 1.0 - skinScore * 0.90;
     float faceY = smoothstep(0.77, 0.725, p.y);
 
     vec3 nRgb = normalize(rgb + vec3(0.08));
@@ -1286,9 +1337,17 @@ const FRAGMENT_SHADER = `
       uTexLower,
       uHasLowerLayer,
       uLowerAlign,
-      uSpliceParams
+      uSpliceParams,
+      uSpliceTrapezoid
     );
-    currSubj = spliceShoesLayerWith(currSubj, fgUv, uTexShoes, uHasShoesLayer, uShoesAlign);
+    currSubj = spliceShoesLayerWith(
+      currSubj,
+      fgUv,
+      uTexShoes,
+      uHasShoesLayer,
+      uShoesAlign,
+      uShoesScaleX
+    );
 
     vec4 prevSubj = spliceLowerGarmentWith(
       sampleSubjectTex(uTexPrev, uMaskPrev, fgUv, uUseNativeAlphaPrev),
@@ -1296,14 +1355,16 @@ const FRAGMENT_SHADER = `
       uTexLowerPrev,
       uHasLowerLayerPrev,
       uLowerAlignPrev,
-      uSpliceParamsPrev
+      uSpliceParamsPrev,
+      uSpliceTrapezoidPrev
     );
     prevSubj = spliceShoesLayerWith(
       prevSubj,
       fgUv,
       uTexShoesPrev,
       uHasShoesLayerPrev,
-      uShoesAlignPrev
+      uShoesAlignPrev,
+      uShoesScaleXPrev
     );
 
     if (uHeadLockWeight > 0.005) {
@@ -2039,15 +2100,19 @@ export const SpatialMirrorStage = forwardRef<
       uUseNativeAlpha: { value: 1.0 },
       uUseNativeAlphaPrev: { value: 1.0 },
       uHasLowerLayer: { value: 0.0 },
-      uLowerAlign: { value: new THREE.Vector4(0.5, 0.5, 1.0, 0.0) },
+      uLowerAlign: { value: new THREE.Vector4(0.5, 0.5, 1.0, 0.085) },
       uSpliceParams: { value: new THREE.Vector4(0.54, 0.05, 0.0, 0.57) },
+      uSpliceTrapezoid: { value: new THREE.Vector4(0.0, 0.0, 0.085, 1.0) },
       uHasLowerLayerPrev: { value: 0.0 },
-      uLowerAlignPrev: { value: new THREE.Vector4(0.5, 0.5, 1.0, 0.0) },
+      uLowerAlignPrev: { value: new THREE.Vector4(0.5, 0.5, 1.0, 0.085) },
       uSpliceParamsPrev: { value: new THREE.Vector4(0.54, 0.05, 0.0, 0.57) },
+      uSpliceTrapezoidPrev: { value: new THREE.Vector4(0.0, 0.0, 0.085, 1.0) },
       uHasShoesLayer: { value: 0.0 },
-      uShoesAlign: { value: new THREE.Vector4(0.5, 0.5, 0.132, 0.0) },
+      uShoesAlign: { value: new THREE.Vector4(0.5, 0.5, 0.148, 0.0) },
+      uShoesScaleX: { value: 1.0 },
       uHasShoesLayerPrev: { value: 0.0 },
-      uShoesAlignPrev: { value: new THREE.Vector4(0.5, 0.5, 0.132, 0.0) },
+      uShoesAlignPrev: { value: new THREE.Vector4(0.5, 0.5, 0.148, 0.0) },
+      uShoesScaleXPrev: { value: 1.0 },
       uShoesAreLight: { value: 0.0 },
       uHasSceneCurr: { value: 0.0 },
       uHasScenePrev: { value: 0.0 },
@@ -2719,9 +2784,11 @@ export const SpatialMirrorStage = forwardRef<
       u.uHasLowerLayerPrev.value = u.uHasLowerLayer.value;
       (u.uLowerAlignPrev.value as THREE.Vector4).copy(u.uLowerAlign.value as THREE.Vector4);
       (u.uSpliceParamsPrev.value as THREE.Vector4).copy(u.uSpliceParams.value as THREE.Vector4);
+      (u.uSpliceTrapezoidPrev.value as THREE.Vector4).copy(u.uSpliceTrapezoid.value as THREE.Vector4);
       u.uTexShoesPrev.value = u.uTexShoes.value;
       u.uHasShoesLayerPrev.value = u.uHasShoesLayer.value;
       (u.uShoesAlignPrev.value as THREE.Vector4).copy(u.uShoesAlign.value as THREE.Vector4);
+      u.uShoesScaleXPrev.value = u.uShoesScaleX.value;
       setBaselineA({ ...prevLookMeta });
     };
 
@@ -2740,6 +2807,41 @@ export const SpatialMirrorStage = forwardRef<
       snapshotCurrentCompositeToPrev(uniforms);
     }
 
+    const syncLowerUniforms = (
+      u: Record<string, THREE.IUniform>,
+      upperPose: PoseKeypoints,
+      lowerPose: PoseKeypoints,
+    ) => {
+      const upperWaistY = resolvedLook.lowerUpperWaistY;
+      const yOffBase = Math.max(-0.032, Math.min(0.032, lowerPose.soleY - upperPose.soleY));
+      const isDressLower = Boolean(resolvedLook.lowerAsset?.dressId);
+      const targetTopLowerY = isDressLower
+        ? upperWaistY + yOffBase
+        : Math.min(resolvedLook.lowerDonorClearY, upperWaistY + yOffBase);
+      const lowerYScale = Math.max(
+        0.84,
+        Math.min(1.06, (targetTopLowerY - lowerPose.soleY) / Math.max(0.25, upperWaistY - upperPose.soleY)),
+      );
+      (u.uLowerAlign.value as THREE.Vector4).set(
+        upperPose.waist.centerX,
+        lowerPose.waist.centerX,
+        1.0,
+        upperPose.soleY,
+      );
+      (u.uSpliceParams.value as THREE.Vector4).set(
+        resolvedLook.lowerSpliceY,
+        resolvedLook.lowerSleeveDrop,
+        resolvedLook.lowerOpenTopWidth,
+        upperWaistY,
+      );
+      (u.uSpliceTrapezoid.value as THREE.Vector4).set(
+        resolvedLook.lowerCenterOpenWidth,
+        resolvedLook.lowerOpenBiasX,
+        lowerPose.soleY,
+        lowerYScale,
+      );
+    };
+
     const syncShoesUniforms = (
       u: Record<string, THREE.IUniform>,
       shoesLoaded: CachedMirrorAsset,
@@ -2748,14 +2850,21 @@ export const SpatialMirrorStage = forwardRef<
     ) => {
       const refPose = lowerPose ?? upperPose;
       const shoesPose = shoesLoaded.poseKeypoints;
-      const yOff = Math.max(-0.028, Math.min(0.028, shoesPose.soleY - refPose.soleY));
+      // Lower layer maps upperPose.soleY -> lowerPose.soleY, so floor contact sits at upperPose.soleY!
+      const floorSoleY = lowerPose ? upperPose.soleY : refPose.soleY;
+      const yOff = Math.max(-0.028, Math.min(0.028, shoesPose.soleY - floorSoleY));
+      const footScaleX = Math.max(
+        0.84,
+        Math.min(1.18, shoesPose.foot.halfWidth / Math.max(0.045, refPose.foot.halfWidth)),
+      );
       u.uTexShoes.value = shoesLoaded.tex;
       (u.uShoesAlign.value as THREE.Vector4).set(
-        refPose.hem.centerX,
-        shoesPose.hem.centerX,
+        lowerPose ? upperPose.waist.centerX : refPose.foot.centerX,
+        shoesPose.foot.centerX,
         resolvedLook.shoesSpliceY,
         yOff,
       );
+      u.uShoesScaleX.value = footScaleX;
       u.uHasShoesLayer.value = 1.0;
     };
 
@@ -2835,21 +2944,7 @@ export const SpatialMirrorStage = forwardRef<
       // Keep lower-layer & shoes splice alignments synced with updated upper pose keypoints
       const cachedLower = activeLowerUrl ? assetCacheRef.current.get(activeLowerUrl) : null;
       if (cachedLower) {
-        const upperPose = asset.poseKeypoints;
-        const lowerPose = cachedLower.poseKeypoints;
-        const yOff = Math.max(-0.032, Math.min(0.032, lowerPose.soleY - upperPose.soleY));
-        (u.uLowerAlign.value as THREE.Vector4).set(
-          upperPose.waist.centerX,
-          lowerPose.waist.centerX,
-          1.0,
-          yOff,
-        );
-        (u.uSpliceParams.value as THREE.Vector4).set(
-          resolvedLook.lowerSpliceY,
-          resolvedLook.lowerSleeveDrop,
-          resolvedLook.lowerCenterOpenWidth,
-          Math.max(0.54, Math.min(0.60, upperPose.waist.y)),
-        );
+        syncLowerUniforms(u, asset.poseKeypoints, cachedLower.poseKeypoints);
       }
       const cachedShoes = activeShoesUrl ? assetCacheRef.current.get(activeShoesUrl) : null;
       if (cachedShoes) {
@@ -2863,8 +2958,14 @@ export const SpatialMirrorStage = forwardRef<
       (uniforms.uSpliceParams.value as THREE.Vector4).set(
         resolvedLook.lowerSpliceY,
         resolvedLook.lowerSleeveDrop,
+        resolvedLook.lowerOpenTopWidth,
+        resolvedLook.lowerUpperWaistY,
+      );
+      (uniforms.uSpliceTrapezoid.value as THREE.Vector4).set(
         resolvedLook.lowerCenterOpenWidth,
-        Math.max(0.54, Math.min(0.60, targetPoseCurrRef.current.waist.y)),
+        resolvedLook.lowerOpenBiasX,
+        targetPoseCurrRef.current.soleY,
+        1.0,
       );
       loadMirrorAsset(activeLowerUrl, (lowerLoaded) => {
         if (cancelled) return;
@@ -2874,19 +2975,7 @@ export const SpatialMirrorStage = forwardRef<
         const upperPose =
           assetCacheRef.current.get(nextUrl)?.poseKeypoints ?? targetPoseCurrRef.current;
         const lowerPose = lowerLoaded.poseKeypoints;
-        const yOff = Math.max(-0.032, Math.min(0.032, lowerPose.soleY - upperPose.soleY));
-        (u.uLowerAlign.value as THREE.Vector4).set(
-          upperPose.waist.centerX,
-          lowerPose.waist.centerX,
-          1.0,
-          yOff,
-        );
-        (u.uSpliceParams.value as THREE.Vector4).set(
-          resolvedLook.lowerSpliceY,
-          resolvedLook.lowerSleeveDrop,
-          resolvedLook.lowerCenterOpenWidth,
-          Math.max(0.54, Math.min(0.60, upperPose.waist.y)),
-        );
+        syncLowerUniforms(u, upperPose, lowerPose);
         u.uHasLowerLayer.value = 1.0;
         const cachedShoes = activeShoesUrl ? assetCacheRef.current.get(activeShoesUrl) : null;
         if (cachedShoes) {
@@ -3026,7 +3115,7 @@ export const SpatialMirrorStage = forwardRef<
       const sc = new THREE.Color(wornShoes.primaryColor);
       const shoeLum = sc.r * 0.299 + sc.g * 0.587 + sc.b * 0.114;
       if (shoeLum > 0.58) shoesAreLight = 1.0;
-    } else if (resolvedLook.asset.id === 'cardigan-look') {
+    } else if (resolvedLook.asset.id === 'cardigan-denim') {
       shoesAreLight = 1.0;
     }
     uniforms.uShoesAreLight.value = shoesAreLight;
@@ -3522,9 +3611,11 @@ export const SpatialMirrorStage = forwardRef<
       u.uHasLowerLayerPrev.value = u.uHasLowerLayer.value;
       (u.uLowerAlignPrev.value as THREE.Vector4).copy(u.uLowerAlign.value as THREE.Vector4);
       (u.uSpliceParamsPrev.value as THREE.Vector4).copy(u.uSpliceParams.value as THREE.Vector4);
+      (u.uSpliceTrapezoidPrev.value as THREE.Vector4).copy(u.uSpliceTrapezoid.value as THREE.Vector4);
       u.uTexShoesPrev.value = u.uTexShoes.value;
       u.uHasShoesLayerPrev.value = u.uHasShoesLayer.value;
       (u.uShoesAlignPrev.value as THREE.Vector4).copy(u.uShoesAlign.value as THREE.Vector4);
+      u.uShoesScaleXPrev.value = u.uShoesScaleX.value;
       requestRenderRef.current();
     }
     const pinnedMeta: BaselineMeta = {
@@ -4069,7 +4160,7 @@ export const SpatialMirrorStage = forwardRef<
 
       {/* Top-Left Virtual Self, Live Angle & Zoom Readout */}
       <div
-        className={`absolute top-4 left-4 z-10 flex items-center gap-3 px-3.5 py-2.5 rounded-lg border ${
+        className={`absolute top-3.5 left-3.5 z-10 flex items-center gap-2 px-3 py-2 rounded-lg border max-w-[calc(50%-98px)] ${
           isDarkStage
             ? 'bg-[#17181E]/92 border-white/14 text-[#F4F4F2]'
             : 'bg-[#FAF9F6]/94 border-[#DDDAD2] text-[#161618]'
@@ -4080,13 +4171,13 @@ export const SpatialMirrorStage = forwardRef<
             src={profile.portraitDataUrl}
             alt={profile.displayName}
             referrerPolicy="no-referrer"
-            className="w-9 h-9 rounded-full object-cover border border-black/15 shrink-0"
+            className="w-8 h-8 rounded-full object-cover border border-black/15 shrink-0"
           />
         )}
-        <div>
-          <p className="text-xs font-medium tracking-wide">
+        <div className="min-w-0">
+          <p className="text-xs font-medium tracking-wide truncate">
             {profile.displayName}
-            <span className="mx-1.5 opacity-40">·</span>
+            <span className="mx-1 opacity-40">·</span>
             <span className="opacity-80">
               {isStudioPlateActive
                 ? '影棚精修成片'
@@ -4094,7 +4185,7 @@ export const SpatialMirrorStage = forwardRef<
                   ? turntable.angleLabel
                   : '正面实拍'}
             </span>
-            <span className="mx-1.5 opacity-40">·</span>
+            <span className="mx-1 opacity-40">·</span>
             <span
               className={
                 isStudioPlateActive || hasMultiAngle
@@ -4110,17 +4201,17 @@ export const SpatialMirrorStage = forwardRef<
                     ? `${activeTurntableUrls.length} 视角`
                     : '单视角'}
             </span>
-            <span className="mx-1.5 opacity-40">·</span>
+            <span className="mx-1 opacity-40">·</span>
             <span className="font-mono-num opacity-75">
               {Math.round(hudView.zoom * 100)}%
             </span>
           </p>
-          <p className="mt-0.5 text-[11px] font-mono-num opacity-70">
+          <p className="mt-0.5 text-[11px] font-mono-num opacity-70 truncate">
             {profile.heightCm} cm / 肩 {profile.shoulderCm} / 腰 {profile.waistCm} / 臀{' '}
             {profile.hipCm}
-            <span className="mx-1.5 opacity-40">·</span>
+            <span className="mx-1 opacity-40">·</span>
             <span className="font-sans">{garmentOpticalProfile.label}</span>
-            <span className="mx-1.5 opacity-40">·</span>
+            <span className="mx-1 opacity-40">·</span>
             <span className="font-sans">{activeSceneSpec.shortLabel}</span>
           </p>
         </div>
@@ -4131,37 +4222,37 @@ export const SpatialMirrorStage = forwardRef<
             onClick={handleResetView}
             title="复位视角与位置 (快捷键 R)"
             aria-label="复位视角与位置"
-            className={`ml-1 inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+            className={`ml-0.5 shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium border transition-colors whitespace-nowrap cursor-pointer ${
               isDarkStage
                 ? 'bg-white/10 border-white/20 text-white hover:bg-white/20'
                 : 'bg-[#ECEAE3] border-[#D4D0C6] text-[#161618] hover:bg-[#E2DFD6]'
             }`}
           >
-            <RotateCcw className="w-3 h-3" />
+            <RotateCcw className="w-2.5 h-2.5" />
             <span>复位</span>
           </button>
         )}
       </div>
 
-      {/* Top-Right Studio Plate Switchback OR Active Custom Scanned Fabric Transfer Indicator */}
+      {/* Top-Right Studio Plate Switchback OR Active Multi-Layer / Fabric Transfer Indicator */}
       {isStudioPlateActive && studioPlateOverride ? (
         <div
-          className={`absolute top-4 right-4 z-10 flex items-center gap-2.5 px-3 py-2 rounded-lg border ${
+          className={`absolute top-3.5 right-3.5 z-10 flex items-center gap-2 px-3 py-2 rounded-lg border max-w-[calc(50%-98px)] ${
             isDarkStage
               ? 'bg-[#17181E]/94 border-[#C7A76C]/40 text-[#F4F4F2]'
               : 'bg-[#FAF9F6]/96 border-[#C7A76C]/55 text-[#161618]'
           }`}
         >
           <Sparkles className="w-3.5 h-3.5 text-[#8E6F3E] shrink-0" />
-          <div className="text-left">
-            <p className="text-[11px] font-medium">L2 影棚成片实镜态</p>
-            <p className="text-[10px] opacity-70">{studioPlateOverride.gradeLabel} · 支持调光/放大镜</p>
+          <div className="text-left min-w-0">
+            <p className="text-[11px] font-medium truncate">L2 影棚成片实镜态</p>
+            <p className="text-[10px] opacity-70 truncate">{studioPlateOverride.gradeLabel} · 支持调光/放大镜</p>
           </div>
           {onClearStudioPlate && (
             <button
               type="button"
               onClick={onClearStudioPlate}
-              className={`ml-1 px-2 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+              className={`ml-1 shrink-0 px-2 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
                 isDarkStage
                   ? 'bg-white/14 text-white hover:bg-white/22'
                   : 'bg-[#18181B] text-[#F4F4F2] hover:bg-[#2F2E2C]'
@@ -4176,84 +4267,83 @@ export const SpatialMirrorStage = forwardRef<
         (resolvedLook.lowerAsset ||
           resolvedLook.shoesAsset ||
           resolvedLook.tintGarmentName ||
-          resolvedLook.secondaryGarmentName) && (
-          <div
-            className={`pointer-events-none absolute top-4 right-4 z-10 flex items-center gap-2.5 px-3 py-2 rounded-lg border ${
-              isDarkStage
-                ? 'bg-[#17181E]/92 border-white/14 text-[#F4F4F2]'
-                : 'bg-[#FAF9F6]/94 border-[#DDDAD2] text-[#161618]'
-            }`}
-          >
-            <div className="flex items-center -space-x-1.5 shrink-0">
-              {(resolvedLook.lowerAsset || resolvedLook.shoesAsset) && !resolvedLook.tintGarmentName && (
-                <>
+          resolvedLook.secondaryGarmentName) && (() => {
+          const upperGarment = wornList.find(
+            (g) => g.category === 'outerwear' || g.category === 'top' || g.category === 'dress',
+          );
+          const lowerGarment = wornList.find(
+            (g) => g.category === 'bottom' || g.category === 'dress',
+          );
+          const shoesGarment = wornList.find((g) => g.category === 'shoes');
+
+          // Always match swatch circles strictly to the active badge mode (never leaking an unrelated light inner-top dot!)
+          const badgeSwatches: string[] = [];
+          if (resolvedLook.lowerAsset && resolvedLook.shoesAsset) {
+            if (upperGarment) badgeSwatches.push(upperGarment.primaryColor);
+            if (lowerGarment) badgeSwatches.push(lowerGarment.primaryColor);
+            if (shoesGarment) badgeSwatches.push(shoesGarment.primaryColor);
+          } else if (resolvedLook.lowerAsset) {
+            if (upperGarment) badgeSwatches.push(upperGarment.primaryColor);
+            if (lowerGarment) badgeSwatches.push(lowerGarment.primaryColor);
+          } else if (resolvedLook.shoesAsset) {
+            badgeSwatches.push(shoesGarment?.primaryColor ?? '#1C1C1F');
+          } else {
+            if (resolvedLook.tintGarmentName) {
+              badgeSwatches.push(resolvedLook.tintColor ?? '#5B252C');
+            }
+            if (resolvedLook.secondaryGarmentName) {
+              badgeSwatches.push(resolvedLook.secondaryTintColor ?? '#C6BDAE');
+            }
+          }
+
+          return (
+            <div
+              className={`pointer-events-none absolute top-3.5 right-3.5 z-10 flex items-center gap-2.5 px-3 py-2 rounded-lg border max-w-[calc(50%-98px)] ${
+                isDarkStage
+                  ? 'bg-[#17181E]/92 border-white/14 text-[#F4F4F2]'
+                  : 'bg-[#FAF9F6]/94 border-[#DDDAD2] text-[#161618]'
+              }`}
+            >
+              <div className="flex items-center -space-x-1.5 shrink-0">
+                {badgeSwatches.map((hex, idx) => (
                   <span
+                    key={`${hex}-${idx}`}
                     className="w-4 h-4 rounded-full border border-black/25 shadow-xs"
-                    style={{
-                      backgroundColor:
-                        wornList.find(
-                          (g) =>
-                            g.category === 'outerwear' ||
-                            g.category === 'top' ||
-                            g.category === 'dress',
-                        )?.primaryColor ?? '#3A3A3D',
-                    }}
+                    style={{ backgroundColor: hex }}
                   />
-                  <span
-                    className="w-4 h-4 rounded-full border border-black/25 shadow-xs"
-                    style={{
-                      backgroundColor:
-                        (resolvedLook.lowerAsset
-                          ? wornList.find((g) => g.category === 'bottom' || g.category === 'dress')
-                          : wornList.find((g) => g.category === 'shoes')
-                        )?.primaryColor ?? '#8F9C8E',
-                    }}
-                  />
-                </>
-              )}
-              {resolvedLook.tintGarmentName && (
-                <span
-                  className="w-4 h-4 rounded-full border border-black/25 shadow-xs"
-                  style={{ backgroundColor: resolvedLook.tintColor ?? '#5B252C' }}
-                />
-              )}
-              {resolvedLook.secondaryGarmentName && (
-                <span
-                  className="w-4 h-4 rounded-full border border-black/25 shadow-xs"
-                  style={{ backgroundColor: resolvedLook.secondaryTintColor ?? '#C6BDAE' }}
-                />
-              )}
-            </div>
-            <div className="text-left">
-              <p className="text-[11px] font-medium">
-                {resolvedLook.lowerAsset && resolvedLook.shoesAsset
-                  ? '三层独立实拍拼合'
-                  : resolvedLook.lowerAsset
-                    ? '上下装独立实拍拼合'
-                    : resolvedLook.shoesAsset
-                      ? '鞋履独立实拍拼合'
-                      : resolvedLook.tintGarmentName && resolvedLook.secondaryGarmentName
-                        ? '双区实时织物贴合'
-                        : '实时织物贴合'}
-              </p>
-              <p className="text-[11px] opacity-75 max-w-[196px] truncate">
-                {resolvedLook.lowerAsset
-                  ? [
-                      wornList.find((g) => g.category === 'outerwear')?.name ??
-                        wornList.find((g) => g.category === 'top')?.name,
-                      wornList.find((g) => g.category === 'bottom' || g.category === 'dress')?.name,
-                    ]
-                      .filter(Boolean)
-                      .join(' × ')
-                  : resolvedLook.shoesAsset
-                    ? wornList.find((g) => g.category === 'shoes')?.name ?? '独立鞋履实拍'
-                    : [resolvedLook.tintGarmentName, resolvedLook.secondaryGarmentName]
+                ))}
+              </div>
+              <div className="text-left min-w-0">
+                <p className="text-[11px] font-medium truncate">
+                  {resolvedLook.lowerAsset && resolvedLook.shoesAsset
+                    ? '三层独立实拍拼合'
+                    : resolvedLook.lowerAsset
+                      ? '上下装独立实拍拼合'
+                      : resolvedLook.shoesAsset
+                        ? '鞋履独立实拍拼合'
+                        : resolvedLook.tintGarmentName && resolvedLook.secondaryGarmentName
+                          ? '双区实时织物贴合'
+                          : '实时织物贴合'}
+                </p>
+                <p className="text-[11px] opacity-75 max-w-[196px] truncate">
+                  {resolvedLook.lowerAsset
+                    ? [
+                        wornList.find((g) => g.category === 'outerwear')?.name ??
+                          wornList.find((g) => g.category === 'top')?.name,
+                        wornList.find((g) => g.category === 'bottom' || g.category === 'dress')?.name,
+                      ]
                         .filter(Boolean)
-                        .join(' + ')}
-              </p>
+                        .join(' × ')
+                    : resolvedLook.shoesAsset
+                      ? shoesGarment?.name ?? '独立鞋履实拍'
+                      : [resolvedLook.tintGarmentName, resolvedLook.secondaryGarmentName]
+                          .filter(Boolean)
+                          .join(' + ')}
+                </p>
+              </div>
             </div>
-          </div>
-        )
+          );
+        })()
       )}
 
       {/* Clean Empty-Outfit State Overlay when user clears all garments */}

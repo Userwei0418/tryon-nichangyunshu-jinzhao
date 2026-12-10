@@ -20,6 +20,8 @@ export interface PoseKeypoints {
   waist: PoseBand;
   hip: PoseBand;
   hem: PoseBand;
+  /** Footwear / ankle band directly above soleY for exact shoe splice alignment */
+  foot: PoseBand;
   /** Average torso centerline across shoulder/chest/waist/hip */
   symmetryAxisX: number;
   /** Waist-to-shoulder silhouette ratio (detects profile narrowing at wide angles) */
@@ -37,6 +39,7 @@ export const DEFAULT_POSE_KEYPOINTS: PoseKeypoints = {
   waist: { centerX: 0.5, halfWidth: 0.118, y: 0.525 },
   hip: { centerX: 0.5, halfWidth: 0.142, y: 0.425 },
   hem: { centerX: 0.5, halfWidth: 0.155, y: 0.24 },
+  foot: { centerX: 0.5, halfWidth: 0.088, y: 0.125 },
   symmetryAxisX: 0.5,
   silhouetteWidthRatio: 0.8,
   confidence: 0,
@@ -182,6 +185,38 @@ export function detectPoseKeypointsFromRgba(
   const hip = sampleBand(0.435, DEFAULT_POSE_KEYPOINTS.hip, 0.065, 0.36);
   const hem = sampleBand(0.22, DEFAULT_POSE_KEYPOINTS.hem, 0.06, 0.38);
 
+  // Measure actual footwear/ankle silhouette directly above soleY (0.008..0.058 UV above sole)
+  const footMinUvY = clamp(soleY + 0.008, soleY, crownY - 0.05);
+  const footMaxUvY = clamp(soleY + 0.058, footMinUvY + 0.012, crownY - 0.04);
+  const footImgStart = Math.max(topImgY, Math.floor((1 - footMaxUvY) * height));
+  const footImgEnd = Math.min(bottomImgY, Math.ceil((1 - footMinUvY) * height));
+  const footCenters: number[] = [];
+  const footHalfWidths: number[] = [];
+  for (let y = footImgStart; y <= footImgEnd; y++) {
+    if (rowValid[y]) {
+      footCenters.push((rowLeft[y] + rowRight[y]) * 0.5);
+      footHalfWidths.push((rowRight[y] - rowLeft[y]) * 0.5);
+    }
+  }
+  let foot: PoseBand;
+  if (footCenters.length > 0) {
+    footCenters.sort((a, b) => a - b);
+    footHalfWidths.sort((a, b) => a - b);
+    const midIdx = Math.floor(footCenters.length / 2);
+    const wIdx = Math.min(footHalfWidths.length - 1, Math.floor(footHalfWidths.length * 0.65));
+    foot = {
+      centerX: Number(clamp(footCenters[midIdx], 0.28, 0.72).toFixed(4)),
+      halfWidth: Number(clamp(footHalfWidths[wIdx], 0.045, 0.22).toFixed(4)),
+      y: Number(((footMinUvY + footMaxUvY) * 0.5).toFixed(4)),
+    };
+  } else {
+    foot = {
+      ...DEFAULT_POSE_KEYPOINTS.foot,
+      centerX: hem.centerX,
+      y: Number((soleY + 0.032).toFixed(4)),
+    };
+  }
+
   // Smooth horizontal centers slightly across vertical neighbors to suppress sudden step kinks
   const smoothCenter = (prev: number, curr: number, next: number) =>
     prev * 0.18 + curr * 0.64 + next * 0.18;
@@ -213,6 +248,7 @@ export function detectPoseKeypointsFromRgba(
     waist,
     hip,
     hem,
+    foot,
     symmetryAxisX,
     silhouetteWidthRatio,
     confidence,
@@ -278,6 +314,7 @@ export function smoothPoseKeypoints(
       waist: { ...target.waist },
       hip: { ...target.hip },
       hem: { ...target.hem },
+      foot: { ...target.foot },
     };
   }
   const alpha = 1 - Math.exp(-Math.min(0.08, dt) * 14);
@@ -290,6 +327,7 @@ export function smoothPoseKeypoints(
     waist: lerpBand(current.waist, target.waist, alpha),
     hip: lerpBand(current.hip, target.hip, alpha),
     hem: lerpBand(current.hem, target.hem, alpha),
+    foot: lerpBand(current.foot, target.foot, alpha),
     symmetryAxisX: lerp(current.symmetryAxisX, target.symmetryAxisX, alpha),
     silhouetteWidthRatio: lerp(current.silhouetteWidthRatio, target.silhouetteWidthRatio, alpha),
     confidence: lerp(current.confidence, target.confidence, alpha),

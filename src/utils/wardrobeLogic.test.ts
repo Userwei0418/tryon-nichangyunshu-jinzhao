@@ -830,6 +830,150 @@ test('fitting room audit regressions: 50/50 garments visibly update, 72/72 prese
   }
 });
 
+test('open-front long coats enable front corridor lower splicing and sneaker/cuffed looks splice shoes cleanly above vamp', () => {
+  // Burgundy belted coat + indigo raw denim MUST enable open-front center corridor so waist-to-hem trousers switch cleanly
+  const burgundyDenim = resolveMirrorLook(
+    {
+      outerwearId: 'burgundy-belted-coat',
+      topId: 'ivory-merino-knit',
+      bottomId: 'indigo-wide-denim',
+      dressId: null,
+      shoesId: 'espresso-ankle-boots',
+    },
+    INITIAL_WARDROBE,
+  );
+  assert.equal(burgundyDenim.asset.id, 'burgundy-trousers');
+  assert.equal(burgundyDenim.lowerAsset?.bottomId, 'indigo-wide-denim');
+  assert.ok(
+    burgundyDenim.lowerCenterOpenWidth >= 0.06,
+    `Expected open-front corridor >= 0.06 for burgundy coat, got ${burgundyDenim.lowerCenterOpenWidth}`,
+  );
 
+  // Navy & sage open trenches also enable front corridor splicing
+  for (const coatId of ['navy-double-trench', 'sage-storm-trench', 'camel-wool-coat', 'hs-lotus-beizi']) {
+    const res = resolveMirrorLook(
+      {
+        outerwearId: coatId,
+        topId: 'ivory-merino-knit',
+        bottomId: 'indigo-wide-denim',
+        dressId: null,
+        shoesId: 'espresso-ankle-boots',
+      },
+      INITIAL_WARDROBE,
+    );
+    assert.ok(
+      res.lowerCenterOpenWidth > 0.04,
+      `Expected open-front corridor for ${coatId}, got ${res.lowerCenterOpenWidth}`,
+    );
+  }
 
+  // Closed mid jackets / frog-button ao keep centerOpenWidth = 0
+  for (const closedId of ['ivory-linen-blazer', 'plum-velvet-blazer', 'hs-songbrocade-coat', 'hs-gold-ao']) {
+    const res = resolveMirrorLook(
+      {
+        outerwearId: closedId,
+        topId: 'ivory-merino-knit',
+        bottomId: 'indigo-wide-denim',
+        dressId: null,
+        shoesId: 'obsidian-penny-loafers',
+      },
+      INITIAL_WARDROBE,
+    );
+    assert.equal(res.lowerCenterOpenWidth, 0, `${closedId} must stay closed-front`);
+  }
+
+  // Mist-blue cardigan + cuffed denim + penny loafers MUST splice strictly above sneaker tongue (>= 0.165)
+  // and select a bare-ankle shoe donor so zero donor pant cuffs or half-sneaker tongues remain
+  const cardiganLoafers = resolveMirrorLook(
+    {
+      outerwearId: 'mist-blue-cardigan',
+      topId: 'ivory-merino-knit',
+      bottomId: 'indigo-wide-denim',
+      dressId: null,
+      shoesId: 'obsidian-penny-loafers',
+    },
+    INITIAL_WARDROBE,
+  );
+  assert.equal(cardiganLoafers.asset.id, 'cardigan-denim');
+  assert.equal(cardiganLoafers.shoesAsset?.shoesId, 'obsidian-penny-loafers');
+  assert.ok(
+    cardiganLoafers.shoesSpliceY >= 0.165,
+    `Expected shoesSpliceY >= 0.165 to clear sneaker tongue, got ${cardiganLoafers.shoesSpliceY}`,
+  );
+  assert.ok(
+    Boolean(
+      cardiganLoafers.shoesAsset?.dressId ||
+        cardiganLoafers.shoesAsset?.bottomId === 'sage-pleated-skirt' ||
+        cardiganLoafers.shoesAsset?.bottomId === 'hs-mamian-skirt' ||
+        cardiganLoafers.shoesAsset?.bottomId === 'caramel-satin-midi' ||
+        cardiganLoafers.shoesAsset?.bottomId === 'hs-cinnabar-mamian',
+    ),
+    `Expected bare-ankle shoe donor for cuffed cardigan-denim, got ${cardiganLoafers.shoesAsset?.id}`,
+  );
+
+  // Qipao dress + ivory minimal sneakers MUST prefer straight-on symmetrical bare-ankle blouse-skirt
+  // over wide-stride cuffed cardigan-denim, with shoesSpliceY >= 0.170 to clear original loafer collars
+  const qipaoSneakers = resolveMirrorLook(
+    {
+      outerwearId: null,
+      topId: null,
+      bottomId: null,
+      dressId: 'hs-qipao-dress',
+      shoesId: 'ivory-minimal-sneakers',
+    },
+    INITIAL_WARDROBE,
+  );
+  assert.equal(qipaoSneakers.asset.id, 'hs-qipao-column');
+  assert.equal(qipaoSneakers.shoesAsset?.id, 'blouse-skirt');
+  assert.ok(
+    qipaoSneakers.shoesSpliceY >= 0.170,
+    `Expected shoesSpliceY >= 0.170 for skirt/dress shoe splice, got ${qipaoSneakers.shoesSpliceY}`,
+  );
+
+  // Open-front long coats MUST NEVER splice coat-covered or blazer-covered lower donors into their waist opening
+  for (const bottomId of ['obsidian-crepe-trousers', 'linen-wide-trousers', 'mocha-wide-trousers']) {
+    const res = resolveMirrorLook(
+      {
+        outerwearId: 'burgundy-belted-coat',
+        topId: 'ivory-merino-knit',
+        bottomId,
+        dressId: null,
+        shoesId: 'espresso-ankle-boots',
+      },
+      INITIAL_WARDROBE,
+      'bottom',
+    );
+    assert.equal(res.asset.id, 'burgundy-trousers');
+    assert.equal(
+      res.lowerAsset,
+      null,
+      `Expected no coat/blazer-covered lower donor for burgundy-belted-coat + ${bottomId}, got ${res.lowerAsset?.id}`,
+    );
+    assert.equal(res.tintZone, 'bottom');
+  }
+
+  // Requesting sage-pleated-skirt MUST select an actual sage-green pleated skirt donor (blouse-skirt or oat-cable-skirt),
+  // NEVER hs-celadon-skirt whose photographed skirt is ivory cream (#EFEBE1)
+  for (const upperOutfit of [
+    { outerwearId: null, topId: 'ivory-merino-knit', shoesId: 'obsidian-penny-loafers' },
+    { outerwearId: 'burgundy-belted-coat', topId: 'ivory-merino-knit', shoesId: 'obsidian-penny-loafers' },
+    { outerwearId: 'hs-songbrocade-coat', topId: 'hs-pankou-top', shoesId: 'obsidian-penny-loafers' },
+  ]) {
+    const res = resolveMirrorLook(
+      { ...upperOutfit, bottomId: 'sage-pleated-skirt', dressId: null },
+      INITIAL_WARDROBE,
+      'bottom',
+    );
+    assert.ok(
+      res.lowerAsset?.id === 'blouse-skirt' || res.lowerAsset?.id === 'oat-cable-skirt',
+      `Expected real sage-green skirt donor, got ${res.lowerAsset?.id}`,
+    );
+  }
+
+  // Burgundy coat + indigo denim carries exact trapezoid & waist-to-sole anchor parameters
+  assert.ok(burgundyDenim.lowerSpliceY >= 0.295, `Expected burgundy hemY >= 0.295, got ${burgundyDenim.lowerSpliceY}`);
+  assert.ok(burgundyDenim.lowerOpenTopWidth >= 0.04, `Expected burgundy openTopW >= 0.04, got ${burgundyDenim.lowerOpenTopWidth}`);
+  assert.ok(burgundyDenim.lowerCenterOpenWidth >= 0.085, `Expected burgundy openBotW >= 0.085, got ${burgundyDenim.lowerCenterOpenWidth}`);
+  assert.ok(burgundyDenim.lowerDonorClearY >= 0.58, `Expected denim donor clearY >= 0.58, got ${burgundyDenim.lowerDonorClearY}`);
+});
 
