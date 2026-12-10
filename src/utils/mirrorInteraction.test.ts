@@ -143,3 +143,57 @@ test('stepLightingMoodWeights glides smoothly between moods while staying normal
   assert.deepEqual(instant.weights, [0, 0, 0, 1]);
 });
 
+test('360° continuous loop wraps drag, momentum, rear seam handoff, and dynamic angle labels cleanly', async () => {
+  const { FULL_360_LOOP_ANGLES } = await import('./wardrobeLogic');
+  const {
+    applyPinchGesture,
+    shortestYawDelta,
+    wrapYaw360,
+  } = await import('./mirrorInteraction');
+
+  assert.equal(wrapYaw360(1.05), -0.95);
+  assert.equal(wrapYaw360(-1.05), 0.95);
+  assert.ok(Math.abs(shortestYawDelta(0.95, -0.95, true) - 0.1) < 1e-5);
+  assert.ok(Math.abs(shortestYawDelta(-0.95, 0.95, true) + 0.1) < 1e-5);
+
+  // Dragging past +1 in 360° loop wraps seamlessly to negative rear yaw instead of clamping at 1
+  const startRearRight = { ...INITIAL_MIRROR_VIEW, yaw: 0.9 };
+  const crossedRear = applyDragGesture(startRearRight, 0.12, 0, 'turn', false, true);
+  assert.ok(crossedRear.yaw < -0.7 && crossedRear.yaw > -1.0);
+
+  // Near rear seam (+0.96) while turning rightward -> primary is frame 4 (+135°), adjacent wraps to frame 0 (-135°)
+  const rearCrossing = resolveTurntableSample(0.96, 5, 0.9, true);
+  assert.equal(rearCrossing.primaryIndex, 4);
+  assert.equal(rearCrossing.adjacentIndex, 0);
+  assert.ok(rearCrossing.handoffMix > 0.15);
+
+  // Momentum continues seamlessly across ±1 seam when is360Loop = true
+  const glide = stepMomentum({ ...INITIAL_MIRROR_VIEW, yaw: 0.96 }, { yaw: 2.0, panX: 0, panY: 0 }, 0.05, true);
+  assert.ok(glide.state.yaw < -0.9);
+  assert.ok(glide.vel.yaw > 1.0 && glide.active);
+
+  // Dynamic HUD labels match true 360° capture metadata
+  const leftRear = computeTurntableWeights(-0.8, true, 5, FULL_360_LOOP_ANGLES, true);
+  assert.equal(leftRear.angleDeg, -135);
+  assert.match(leftRear.angleLabel, /左后背型 -135°/);
+
+  const leftSide = computeTurntableWeights(-0.4, true, 5, FULL_360_LOOP_ANGLES, true);
+  assert.equal(leftSide.angleDeg, -45);
+  assert.match(leftSide.angleLabel, /左侧廓形 -45°/);
+
+  const rightRear = computeTurntableWeights(0.8, true, 5, FULL_360_LOOP_ANGLES, true);
+  assert.equal(rightRear.angleDeg, 135);
+  assert.match(rightRear.angleLabel, /右后背型 \+135°/);
+
+  // Continuous 360° auto-turn wraps around the circle
+  const autoWrapped = computeAutoTurnYaw(5.0, true);
+  assert.ok(autoWrapped < 0 && autoWrapped > -1);
+
+  // Mobile two-finger pinch-to-zoom + midpoint pan
+  const pinched = applyPinchGesture(INITIAL_MIRROR_VIEW, 1.3, 0.12, -0.08);
+  assert.equal(pinched.zoom, 1.3);
+  assert.ok(pinched.panX > 0.08);
+  assert.ok(pinched.panY > 0.05);
+});
+
+

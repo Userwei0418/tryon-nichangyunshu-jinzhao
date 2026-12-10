@@ -1,5 +1,15 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, MapPin, Plus, RotateCcw, Search, Sparkles, Trash2, X } from 'lucide-react';
+import {
+  Archive,
+  CheckCircle2,
+  MapPin,
+  Plus,
+  RotateCcw,
+  Search,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type {
   AccountDemoMode,
   Garment,
@@ -16,12 +26,15 @@ import {
 } from '../utils/wardrobeLogic';
 import {
   computeCpw,
+  getTodayIsoDate,
   isGarmentNeedsWash,
   normalizeGarment,
   STATUS_META,
   STORAGE_ZONES,
 } from '../utils/dailyEngine';
+import type { SeasonalContainerZone } from '../utils/seasonalStorage';
 import { GarmentVisual } from './GarmentVisual';
+import { SeasonalStorageModal } from './SeasonalStorageModal';
 
 interface ClosetArchiveViewProps {
   wardrobe: Garment[];
@@ -33,6 +46,10 @@ interface ClosetArchiveViewProps {
   onGenerateTodayWithGarment: (garment: Garment) => void;
   onUpdateStatus: (garmentId: string, nextStatus: GarmentStatus) => void;
   onResetAllCleaning: () => void;
+  onBatchSeasonalArchive: (
+    assignments: Array<{ garmentId: string; container: SeasonalContainerZone }>,
+  ) => void;
+  onBatchSeasonalRestore: (garmentIds: string[]) => void;
   onUpdateStorage: (garmentId: string, zone: StorageZone) => void;
   onUpdateGarmentMeta: (
     garmentId: string,
@@ -58,6 +75,8 @@ export function ClosetArchiveView({
   onGenerateTodayWithGarment,
   onUpdateStatus,
   onResetAllCleaning,
+  onBatchSeasonalArchive,
+  onBatchSeasonalRestore,
   onUpdateStorage,
   onUpdateGarmentMeta,
   onDeleteGarment,
@@ -73,6 +92,7 @@ export function ClosetArchiveView({
   const [draftPrice, setDraftPrice] = useState('');
   const [draftNote, setDraftNote] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [seasonalModalOpen, setSeasonalModalOpen] = useState(false);
 
   useEffect(() => {
     if (!confirmDeleteId) return;
@@ -198,6 +218,17 @@ export function ClosetArchiveView({
               </button>
             )}
           </div>
+
+          {normalized.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setSeasonalModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-[#6B5124] border border-[#C6B99B] bg-[#FAF6EC] hover:bg-[#F3ECD9] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Archive className="w-4 h-4 text-[#8A6D3B]" />
+              <span>换季收纳助手</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -742,6 +773,15 @@ export function ClosetArchiveView({
           </div>
         </>
       )}
+
+      <SeasonalStorageModal
+        open={seasonalModalOpen}
+        wardrobe={wardrobe}
+        todayDate={getTodayIsoDate()}
+        onApplyArchive={onBatchSeasonalArchive}
+        onApplyRestore={onBatchSeasonalRestore}
+        onClose={() => setSeasonalModalOpen(false)}
+      />
     </main>
   );
 }

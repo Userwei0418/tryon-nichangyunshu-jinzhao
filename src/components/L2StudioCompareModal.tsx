@@ -4,10 +4,13 @@ import {
   Check,
   Columns2,
   Download,
+  Eye,
+  Film,
   Loader2,
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Sun,
   X,
 } from 'lucide-react';
 import type {
@@ -30,6 +33,15 @@ import {
   LIGHTING_META,
   resolveMirrorLook,
 } from '../utils/wardrobeLogic';
+import {
+  applyFilmPreset,
+  DEFAULT_FILM_LOOK,
+  FILM_PRESET_ORDER,
+  FILM_PRESETS,
+  isFilmLookActive,
+  serializeFilmLookKey,
+  type FilmLookConfig,
+} from '../utils/filmLook';
 
 interface L2StudioCompareModalProps {
   open: boolean;
@@ -38,10 +50,14 @@ interface L2StudioCompareModalProps {
   wornList: Garment[];
   profile: VirtualSelfProfile;
   lightingMood: LightingMoodId;
+  filmLook: FilmLookConfig;
+  onFilmLookChange: (next: FilmLookConfig) => void;
   captureLiveL1Snapshot: () => string | null;
   history: L2StudioRenderRecord[];
   onRecordGenerated: (record: L2StudioRenderRecord) => void;
   onSaveToLookbook: (plateDataUrl: string, gradeLabel: string) => void;
+  onApplyTo25DMirror?: (plateUrl: string, gradeLabel: string) => void;
+  onApplyRecommendedLighting?: (mood: LightingMoodId) => void;
   onAdoptForToday: () => void;
   onClose: () => void;
 }
@@ -53,16 +69,21 @@ export function L2StudioCompareModal({
   wornList,
   profile,
   lightingMood,
+  filmLook,
+  onFilmLookChange,
   captureLiveL1Snapshot,
   history,
   onRecordGenerated,
   onSaveToLookbook,
+  onApplyTo25DMirror,
+  onApplyRecommendedLighting,
   onAdoptForToday,
   onClose,
 }: L2StudioCompareModalProps) {
   const [consentAccepted, setConsentAccepted] = useState(false);
   const [gradeId, setGradeId] = useState<StudioGradeId>('atelier-natural');
   const [rendering, setRendering] = useState(false);
+  const [regrading, setRegrading] = useState(false);
   const [critiqueLoading, setCritiqueLoading] = useState(false);
   const [renderPhase, setRenderPhase] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -71,12 +92,16 @@ export function L2StudioCompareModal({
   const compareBoxRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
 
+  const filmKey = serializeFilmLookKey(filmLook);
+  const filmActive = isFilmLookActive(filmLook);
+
   const cacheKey = buildL2CacheKey({
     outfit,
     gradeId,
     lightingMood,
     heightCm: profile.heightCm,
     hasCustomPortrait: Boolean(profile.portraitDataUrl),
+    filmLook,
   });
 
   useEffect(() => {
@@ -89,6 +114,48 @@ export function L2StudioCompareModal({
       setActiveRecord(null);
     }
   }, [open, cacheKey, history]);
+
+  // Live darkroom re-composite when user switches Studio Grade or tweaks Film Look sliders on an existing L2 plate
+  useEffect(() => {
+    if (!open || !activeRecord || rendering) return;
+    if (activeRecord.cacheKey === cacheKey) return;
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setRegrading(true);
+      try {
+        const { l2PlateDataUrl, l2MirrorTextureUrl, durationMs } = await composeL2StudioPlate({
+          sourceImageUrl: activeRecord.l1SnapshotUrl,
+          gradeId,
+          wornList,
+          profile,
+          lightingLabel: LIGHTING_META[lightingMood].label,
+          filmLook,
+        });
+        if (cancelled) return;
+        const updated: L2StudioRenderRecord = {
+          ...activeRecord,
+          cacheKey,
+          gradeId,
+          filmLook: { ...filmLook },
+          l2PlateDataUrl,
+          l2MirrorTextureUrl,
+          durationMs,
+        };
+        setActiveRecord(updated);
+        onRecordGenerated(updated);
+      } catch {
+        // Keep current plate visible if live regrade fails
+      } finally {
+        if (!cancelled) setRegrading(false);
+      }
+    }, 130);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, gradeId, filmKey, lightingMood]);
 
   if (!open) return null;
 
@@ -180,12 +247,13 @@ export function L2StudioCompareModal({
       const sourceUrl = liveSnapshot || resolved.asset.imageUrl;
 
       setRenderPhase(`正在暗房合成「${STUDIO_GRADES[gradeId].label}」影棚画报...`);
-      const { l2PlateDataUrl, durationMs } = await composeL2StudioPlate({
+      const { l2PlateDataUrl, l2MirrorTextureUrl, durationMs } = await composeL2StudioPlate({
         sourceImageUrl: sourceUrl,
         gradeId,
         wornList,
         profile,
         lightingLabel: LIGHTING_META[lightingMood].label,
+        filmLook,
       });
 
       const baseRecord: L2StudioRenderRecord = {
@@ -194,8 +262,10 @@ export function L2StudioCompareModal({
         createdAt: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
         gradeId,
         lightingMood,
+        filmLook: { ...filmLook },
         l1SnapshotUrl: sourceUrl,
         l2PlateDataUrl,
+        l2MirrorTextureUrl,
         durationMs,
         garmentNames: wornList.map((g) => g.name),
         includesHuashang,
@@ -305,8 +375,14 @@ export function L2StudioCompareModal({
                   <span className="pointer-events-none absolute top-3 left-3 px-2 py-1 rounded bg-[#18181B]/85 text-[#F4F4F2] text-[11px] font-medium">
                     L1 实时镜面
                   </span>
-                  <span className="pointer-events-none absolute top-3 right-3 px-2 py-1 rounded bg-[#8A6D3B]/92 text-[#FAF9F6] text-[11px] font-medium">
-                    L2 {STUDIO_GRADES[activeRecord.gradeId].label}
+                  <span className="pointer-events-none absolute top-3 right-3 px-2 py-1 rounded bg-[#8A6D3B]/92 text-[#FAF9F6] text-[11px] font-medium inline-flex items-center gap-1.5">
+                    <span>
+                      L2 {STUDIO_GRADES[activeRecord.gradeId].label}
+                      {activeRecord.filmLook && isFilmLookActive(activeRecord.filmLook)
+                        ? ` · ${FILM_PRESETS[activeRecord.filmLook.presetId].shortLabel}`
+                        : ''}
+                    </span>
+                    {regrading && <Loader2 className="w-3 h-3 animate-spin" />}
                   </span>
 
                   {/* Vertical Hairline + Drag Handle */}
@@ -457,6 +533,142 @@ export function L2StudioCompareModal({
                 </div>
               </div>
 
+              {/* Analog Film Look Presets & Fine-Tuning Sliders */}
+              <div className="p-3.5 rounded-lg bg-white border border-[#E5E2DA] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#161618]">
+                    <Film className="w-3.5 h-3.5 text-[#8A6D3B]" />
+                    <span>胶片颗粒与复古胶片色调（Film Look）</span>
+                  </div>
+                  {filmActive && (
+                    <button
+                      type="button"
+                      onClick={() => onFilmLookChange(DEFAULT_FILM_LOOK)}
+                      className="text-[11px] text-[#7A633C] hover:text-[#161618] underline underline-offset-2 cursor-pointer"
+                    >
+                      重置原片
+                    </button>
+                  )}
+                </div>
+
+                <div
+                  className="grid grid-cols-3 sm:grid-cols-6 gap-1.5"
+                  role="group"
+                  aria-label="L2 一键胶片滤镜"
+                >
+                  {FILM_PRESET_ORDER.map((pid) => {
+                    const spec = FILM_PRESETS[pid];
+                    const active = filmLook.presetId === pid;
+                    return (
+                      <button
+                        key={pid}
+                        type="button"
+                        onClick={() => onFilmLookChange(applyFilmPreset(pid))}
+                        aria-pressed={active}
+                        title={spec.subtitle}
+                        className={`flex items-center justify-center gap-1 px-2 py-1.5 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                          active
+                            ? 'bg-[#18181B] text-[#F4F4F2] border-[#18181B]'
+                            : 'bg-[#FAF9F6] text-[#3F3E3B] border-[#E0DDD5] hover:border-[#18181B]'
+                        }`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="w-2.5 h-2.5 rounded-full shrink-0 border border-black/15"
+                          style={{
+                            background: `linear-gradient(135deg, ${spec.swatchPrimary} 50%, ${spec.swatchSecondary} 50%)`,
+                          }}
+                        />
+                        <span className="truncate">{spec.shortLabel}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-3 gap-y-2 pt-0.5">
+                  <label className="space-y-1 text-[11px] text-[#4C4A46]">
+                    <div className="flex items-center justify-between">
+                      <span>胶片颗粒</span>
+                      <span className="font-mono-num text-[#161618]">
+                        {Math.round(filmLook.grain * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={Math.round(filmLook.grain * 100)}
+                      onChange={(e) =>
+                        onFilmLookChange({ ...filmLook, grain: Number(e.target.value) / 100 })
+                      }
+                      aria-label="L2 胶片颗粒强度"
+                      className="w-full accent-[#8A6D3B] h-1 cursor-ew-resize"
+                    />
+                  </label>
+
+                  <label className="space-y-1 text-[11px] text-[#4C4A46]">
+                    <div className="flex items-center justify-between">
+                      <span>暗部褪色</span>
+                      <span className="font-mono-num text-[#161618]">
+                        {Math.round(filmLook.fade * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={Math.round(filmLook.fade * 100)}
+                      onChange={(e) =>
+                        onFilmLookChange({ ...filmLook, fade: Number(e.target.value) / 100 })
+                      }
+                      aria-label="L2 暗部褪色灰度"
+                      className="w-full accent-[#8A6D3B] h-1 cursor-ew-resize"
+                    />
+                  </label>
+
+                  <label className="space-y-1 text-[11px] text-[#4C4A46]">
+                    <div className="flex items-center justify-between">
+                      <span>冷暖色温</span>
+                      <span className="font-mono-num text-[#161618]">
+                        {filmLook.warmth > 0 ? '+' : ''}
+                        {Math.round(filmLook.warmth * 100)}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-100}
+                      max={100}
+                      value={Math.round(filmLook.warmth * 100)}
+                      onChange={(e) =>
+                        onFilmLookChange({ ...filmLook, warmth: Number(e.target.value) / 100 })
+                      }
+                      aria-label="L2 复古色温偏移"
+                      className="w-full accent-[#8A6D3B] h-1 cursor-ew-resize"
+                    />
+                  </label>
+
+                  <label className="space-y-1 text-[11px] text-[#4C4A46]">
+                    <div className="flex items-center justify-between">
+                      <span>柔晕暗角</span>
+                      <span className="font-mono-num text-[#161618]">
+                        {Math.round(filmLook.halation * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={Math.round(filmLook.halation * 100)}
+                      onChange={(e) =>
+                        onFilmLookChange({ ...filmLook, halation: Number(e.target.value) / 100 })
+                      }
+                      aria-label="L2 柔晕暗角强度"
+                      className="w-full accent-[#8A6D3B] h-1 cursor-ew-resize"
+                    />
+                  </label>
+                </div>
+              </div>
+
               {/* Primary Trigger Button */}
               <div className="flex items-center gap-2">
                 <button
@@ -548,9 +760,36 @@ export function L2StudioCompareModal({
                     <p className="text-xs font-medium text-[#7A633C]">
                       微调建议：{activeRecord.critique.stylingTip}
                     </p>
-                    <p className="text-[11px] text-[#7A7770]">
-                      推荐场合 · {activeRecord.critique.occasion}
-                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                      <p className="text-[11px] text-[#7A7770]">
+                        推荐场合 · {activeRecord.critique.occasion}
+                      </p>
+                      {activeRecord.critique.suggestedLightingMood &&
+                        LIGHTING_META[activeRecord.critique.suggestedLightingMood] &&
+                        onApplyRecommendedLighting &&
+                        (activeRecord.critique.suggestedLightingMood !== lightingMood ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onApplyRecommendedLighting(
+                                activeRecord.critique!.suggestedLightingMood!,
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#D4C5A9] bg-[#FAF6EE] text-[11px] font-medium text-[#7A5E2B] hover:border-[#8A6D3B] hover:bg-[#F5EEDD] transition-colors cursor-pointer"
+                          >
+                            <Sun className="w-3 h-3" />
+                            <span>
+                              应用建议光影：
+                              {LIGHTING_META[activeRecord.critique.suggestedLightingMood].label}
+                            </span>
+                          </button>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-[#7A633C]">
+                            <Sun className="w-3 h-3" />
+                            已匹配建议光影：{LIGHTING_META[lightingMood].label}
+                          </span>
+                        ))}
+                    </div>
                   </div>
                 )}
 
@@ -585,6 +824,24 @@ export function L2StudioCompareModal({
               >
                 返回 L1 试衣间
               </button>
+              {onApplyTo25DMirror && (
+                <button
+                  type="button"
+                  disabled={!activeRecord}
+                  onClick={() => {
+                    if (!activeRecord) return;
+                    onApplyTo25DMirror(
+                      activeRecord.l2MirrorTextureUrl ?? activeRecord.l2PlateDataUrl,
+                      STUDIO_GRADES[activeRecord.gradeId].label,
+                    );
+                    onClose();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg border border-[#8A6D3B] bg-[#FAF6EE] text-[#6B5124] hover:bg-[#F3EBD8] transition-colors cursor-pointer disabled:opacity-40"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>应用到 2.5D 试衣镜</span>
+                </button>
+              )}
               <button
                 type="button"
                 disabled={!activeRecord}

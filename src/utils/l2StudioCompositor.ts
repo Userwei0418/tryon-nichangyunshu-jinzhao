@@ -1,4 +1,13 @@
 import type { Garment, LightingMoodId, OutfitSelection, VirtualSelfProfile } from '../types/wardrobe';
+import {
+  applyFilmLookToImageData,
+  DEFAULT_FILM_LOOK,
+  FILM_PRESETS,
+  isFilmLookActive,
+  sanitizeFilmLook,
+  serializeFilmLookKey,
+  type FilmLookConfig,
+} from './filmLook';
 
 export type StudioGradeId = 'atelier-natural' | 'leica-warm' | 'editorial-monochrome';
 
@@ -46,6 +55,7 @@ export interface VisualTailoringCritique {
   lightingFeedback: string;
   stylingTip: string;
   occasion: string;
+  suggestedLightingMood?: LightingMoodId;
 }
 
 export interface L2StudioRenderRecord {
@@ -54,10 +64,13 @@ export interface L2StudioRenderRecord {
   createdAt: string;
   gradeId: StudioGradeId;
   lightingMood: LightingMoodId;
+  filmLook?: FilmLookConfig;
   /** Live L1 frame captured before L2 studio plate compositing */
   l1SnapshotUrl: string;
   /** High-resolution studio editorial composited plate (3:4) */
   l2PlateDataUrl: string;
+  /** Clean frameless studio-graded portrait texture (without editorial footer or baked grain) for 2.5D mirror stage inspection */
+  l2MirrorTextureUrl?: string;
   /** Optional live Gemini visual critique */
   critique?: VisualTailoringCritique;
   critiqueError?: string;
@@ -68,7 +81,7 @@ export interface L2StudioRenderRecord {
 
 /**
  * Builds a deterministic session cache key for L2 studio renders so repeated demos
- * of the same outfit + grade + lighting reuse the generated plate instantly.
+ * of the same outfit + grade + lighting + film look reuse the generated plate instantly.
  */
 export function buildL2CacheKey(params: {
   outfit: OutfitSelection;
@@ -76,6 +89,7 @@ export function buildL2CacheKey(params: {
   lightingMood: LightingMoodId;
   heightCm: number;
   hasCustomPortrait: boolean;
+  filmLook?: FilmLookConfig;
 }): string {
   const slots = [
     params.outfit.outerwearId ?? '-',
@@ -84,7 +98,8 @@ export function buildL2CacheKey(params: {
     params.outfit.bottomId ?? '-',
     params.outfit.shoesId ?? '-',
   ].join('|');
-  return `${slots}::${params.gradeId}::${params.lightingMood}::${params.heightCm}::${params.hasCustomPortrait ? 'self' : 'mannequin'}`;
+  const filmKey = serializeFilmLookKey(params.filmLook ?? DEFAULT_FILM_LOOK);
+  return `${slots}::${params.gradeId}::${params.lightingMood}::${params.heightCm}::${params.hasCustomPortrait ? 'self' : 'mannequin'}::${filmKey}`;
 }
 
 function loadBrowserImage(src: string): Promise<HTMLImageElement> {
@@ -109,10 +124,12 @@ export async function composeL2StudioPlate(params: {
   wornList: Garment[];
   profile: VirtualSelfProfile;
   lightingLabel: string;
-}): Promise<{ l2PlateDataUrl: string; durationMs: number }> {
+  filmLook?: FilmLookConfig;
+}): Promise<{ l2PlateDataUrl: string; l2MirrorTextureUrl: string; durationMs: number }> {
   const startedAt = performance.now();
   const img = await loadBrowserImage(params.sourceImageUrl);
   const grade = STUDIO_GRADES[params.gradeId];
+  const film = sanitizeFilmLook(params.filmLook);
 
   const outW = 900;
   const outH = 1200;
@@ -169,6 +186,21 @@ export async function composeL2StudioPlate(params: {
   ctx.fillStyle = vig;
   ctx.fillRect(0, 0, outW, outH);
 
+  // Capture clean frameless darkroom-graded portrait before applying film grain & editorial footer
+  // so 2.5D Mirror Stage can render live WebGL Film Look on top without double-baking grain
+  const l2MirrorTextureUrl = canvas.toDataURL('image/jpeg', 0.92);
+
+  // 4.5 Apply pixel-accurate Analog Film Look (grain, vintage split toning, fade, halation)
+  if (isFilmLookActive(film)) {
+    try {
+      const frame = ctx.getImageData(0, 0, outW, outH);
+      applyFilmLookToImageData(frame, film);
+      ctx.putImageData(frame, 0, 0);
+    } catch {
+      // Ignore cross-origin canvas read errors if any external asset ever lacks CORS
+    }
+  }
+
   // 5. Crisp bottom gallery editorial footer band (non-obstructive, 8% height)
   const bandH = 92;
   const gradBottom = ctx.createLinearGradient(0, outH - bandH - 40, 0, outH);
@@ -191,7 +223,8 @@ export async function composeL2StudioPlate(params: {
 
   ctx.fillStyle = 'rgba(244, 242, 238, 0.76)';
   ctx.font = '400 13px "Noto Sans SC", system-ui, sans-serif';
-  const subtitle = `${grade.label} · ${params.lightingLabel} · ${params.profile.heightCm}cm`;
+  const filmTag = isFilmLookActive(film) ? ` · ${FILM_PRESETS[film.presetId].shortLabel}` : '';
+  const subtitle = `${grade.label}${filmTag} · ${params.lightingLabel} · ${params.profile.heightCm}cm`;
   ctx.fillText(subtitle, outW - 38, outH - 42);
   ctx.restore();
 
@@ -214,5 +247,5 @@ export async function composeL2StudioPlate(params: {
 
   const l2PlateDataUrl = canvas.toDataURL('image/jpeg', 0.92);
   const durationMs = Math.max(120, Math.round(performance.now() - startedAt));
-  return { l2PlateDataUrl, durationMs };
+  return { l2PlateDataUrl, l2MirrorTextureUrl, durationMs };
 }

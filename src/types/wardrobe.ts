@@ -27,6 +27,7 @@ export type StorageZone =
   | '折叠抽屉'
   | '玄关鞋柜'
   | '换季收纳箱'
+  | '真空收纳袋'
   | '华裳专柜';
 
 export type OccasionId = 'commute' | 'meeting' | 'casual' | 'date' | 'neo-chinese';
@@ -91,14 +92,24 @@ export type PoseId = 'natural' | 'editorial' | 'runway';
 
 export type LightingMoodId = 'daylight' | 'golden' | 'runway-dark' | 'tokyo-night';
 
+export type StudioSceneId =
+  | 'atelier-gallery'
+  | 'warm-closet'
+  | 'oriental-courtyard'
+  | 'paris-loft'
+  | 'milan-showroom'
+  | 'pure-cyclorama';
+
 export type CameraViewId = 'full' | 'upper' | 'back' | 'detail';
 
 export interface VirtualSelfProfile {
   displayName: string;
   heightCm: number;
   shoulderCm: number;
+  chestCm: number;
   waistCm: number;
   hipCm: number;
+  sleeveCm: number;
   skinToneHex: string;
   hairColorHex: string;
   hairStyle: HairStyleId;
@@ -109,8 +120,10 @@ export interface VirtualSelfProfile {
 export interface BodyRigScales {
   heightScale: number;
   shoulderScale: number;
+  chestScale: number;
   waistScale: number;
   hipScale: number;
+  sleeveScale: number;
   torsoHeightScale: number;
   legHeightScale: number;
 }

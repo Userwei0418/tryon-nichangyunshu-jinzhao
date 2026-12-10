@@ -8,15 +8,22 @@ import {
   ChevronDown,
   ChevronUp,
   CloudRain,
+  Droplets,
+  Loader2,
+  LocateFixed,
   MapPin,
   Plus,
+  RefreshCw,
+  ShieldAlert,
   Sparkles,
   Sun,
   Thermometer,
   TrendingDown,
   TrendingUp,
+  Umbrella,
   Wind,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   Area,
@@ -53,6 +60,13 @@ import {
   FABRIC_LABELS,
   resolveWornGarments,
 } from '../utils/wardrobeLogic';
+import {
+  classifyHumidityComfort,
+  LIVE_WEATHER_CITIES,
+  type LiveWeatherCity,
+  type LiveWeatherSnapshot,
+  type WeatherCareAdvisory,
+} from '../utils/weatherCare';
 import { GarmentVisual } from './GarmentVisual';
 
 interface TodayViewProps {
@@ -64,6 +78,14 @@ interface TodayViewProps {
   includeHuashang: boolean;
   lockedGarmentId: string | null;
   accountMode: AccountDemoMode;
+  liveWeather: LiveWeatherSnapshot | null;
+  weatherLoading: boolean;
+  weatherError: string | null;
+  selectedCityId: string;
+  careAdvisories: WeatherCareAdvisory[];
+  onSelectCity: (city: LiveWeatherCity) => void;
+  onLocateLiveWeather: () => void;
+  onRefreshLiveWeather: () => void;
   onWeatherChange: (w: WeatherPresetId) => void;
   onOccasionChange: (o: OccasionId) => void;
   onToggleHuashang: (next: boolean) => void;
@@ -295,6 +317,7 @@ function buildThreeDayForecast(
   todayDate: string,
   activeWeather: WeatherPresetId,
   wardrobe: Garment[],
+  liveWeather?: LiveWeatherSnapshot | null,
 ): ForecastDayPoint[] {
   const [y, m, d] = todayDate.split('-').map(Number);
   const baseDate = new Date(y || 2026, (m || 12) - 1, d || 9);
@@ -334,6 +357,63 @@ function buildThreeDayForecast(
     );
     return balanced?.name ?? available[0].name;
   };
+
+  if (
+    liveWeather &&
+    liveWeather.dailyForecast.length >= 2 &&
+    activeWeather === liveWeather.mappedPreset
+  ) {
+    const liveDays = liveWeather.dailyForecast.slice(0, 4);
+    const todayHigh = liveDays[0].highC;
+    return liveDays.map((entry, idx) => {
+      const [fy, fm, fd] = entry.dateIso.split('-').map(Number);
+      const dt =
+        fy && fm && fd
+          ? new Date(fy, fm - 1, fd)
+          : (() => {
+              const fallback = new Date(baseDate);
+              fallback.setDate(baseDate.getDate() + idx);
+              return fallback;
+            })();
+      const dateLabel = `${dt.getMonth() + 1}/${dt.getDate()}`;
+      const weekdayLabel = weekdays[dt.getDay()];
+      const swingC = Math.max(0, entry.highC - entry.lowC);
+      const deltaHigh = entry.highC - todayHigh;
+      const trendNote =
+        idx === 0
+          ? `实时监测 · 湿度 ${liveWeather.relativeHumidity}%`
+          : entry.rainPct >= 50
+            ? `降雨概率 ${entry.rainPct}%`
+            : deltaHigh <= -3
+              ? `较今日降温 ${Math.abs(deltaHigh)}°C`
+              : deltaHigh >= 3
+                ? `较今日回暖 +${deltaHigh}°C`
+                : swingC >= 9
+                  ? `昼夜温差 ${swingC}°C`
+                  : `相对湿度 ${entry.humidityPct}%`;
+      const directive =
+        FORECAST_BLUEPRINTS[entry.presetId]?.[0]?.stylingDirective ??
+        '按实时温湿度与场合灵活增减外搭层次';
+
+      return {
+        dayKey: entry.dateIso || `${dt.getFullYear()}-${dt.getMonth() + 1}-${dt.getDate()}`,
+        shortLabel: shortLabels[idx] ?? `+${idx}天`,
+        axisLabel: `${shortLabels[idx] ?? ''} ${dateLabel}`,
+        dateLabel,
+        weekdayLabel,
+        highC: entry.highC,
+        lowC: entry.lowC,
+        swingC,
+        rainPct: entry.rainPct,
+        presetId: entry.presetId,
+        conditionLabel: entry.conditionText,
+        trendNote,
+        stylingDirective: directive,
+        keyPieceName: pickKeyPiece(entry.presetId),
+        deltaHigh,
+      };
+    });
+  }
 
   const blueprint = FORECAST_BLUEPRINTS[activeWeather];
   const todayHigh = blueprint[0].highC;
@@ -393,6 +473,23 @@ function WeatherIcon({ id }: { id: WeatherPresetId }) {
   }
 }
 
+function CareCategoryIcon({ category }: { category: WeatherCareAdvisory['category'] }) {
+  switch (category) {
+    case 'humidity':
+      return <Droplets className="w-4 h-4 shrink-0" />;
+    case 'rain':
+      return <Umbrella className="w-4 h-4 shrink-0" />;
+    case 'uv':
+      return <Sun className="w-4 h-4 shrink-0" />;
+    case 'dry-static':
+      return <Zap className="w-4 h-4 shrink-0" />;
+    case 'temp-swing':
+      return <Thermometer className="w-4 h-4 shrink-0" />;
+    default:
+      return <ShieldAlert className="w-4 h-4 shrink-0" />;
+  }
+}
+
 export function TodayView({
   wardrobe,
   wearLogs,
@@ -402,6 +499,14 @@ export function TodayView({
   includeHuashang,
   lockedGarmentId,
   accountMode,
+  liveWeather,
+  weatherLoading,
+  weatherError,
+  selectedCityId,
+  careAdvisories,
+  onSelectCity,
+  onLocateLiveWeather,
+  onRefreshLiveWeather,
   onWeatherChange,
   onOccasionChange,
   onToggleHuashang,
@@ -428,9 +533,14 @@ export function TodayView({
   const [editingTodayLog, setEditingTodayLog] = useState(false);
   const [showForecastPanel, setShowForecastPanel] = useState(true);
 
+  const humiditySummary = useMemo(
+    () => (liveWeather ? classifyHumidityComfort(liveWeather.relativeHumidity) : null),
+    [liveWeather],
+  );
+
   const forecastSeries = useMemo(
-    () => buildThreeDayForecast(todayDate, weather, wardrobe),
-    [todayDate, weather, wardrobe],
+    () => buildThreeDayForecast(todayDate, weather, wardrobe, liveWeather),
+    [todayDate, weather, wardrobe, liveWeather],
   );
   const upcomingThreeDays = useMemo(() => forecastSeries.slice(1), [forecastSeries]);
   const forecastTempBounds = useMemo(() => {
@@ -690,6 +800,231 @@ export function TodayView({
           aria-label="今日天气与场合条件"
           className="rounded-xl bg-[#FAF9F6] border border-[#E3E0D8] p-4 sm:p-5 space-y-4"
         >
+          {/* Live Weather & Humidity Telemetry + Automatic Garment Care Strip */}
+          <div
+            data-testid="live-weather-care-panel"
+            className="pb-4 border-b border-[#EAE7DF] space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-[#161618] whitespace-nowrap">
+                  实时气象与湿度监测
+                </span>
+                <select
+                  aria-label="选择实时气象监测城市"
+                  value={selectedCityId}
+                  onChange={(e) => {
+                    const found = LIVE_WEATHER_CITIES.find((c) => c.id === e.target.value);
+                    if (found) onSelectCity(found);
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-medium rounded-md border border-[#DAD7CF] bg-white text-[#161618] focus:outline-none focus:border-[#18181B] cursor-pointer"
+                >
+                  {selectedCityId === 'custom' && (
+                    <option value="custom">
+                      {liveWeather?.cityLabel || '当前位置'}（GPS 定位）
+                    </option>
+                  )}
+                  {LIVE_WEATHER_CITIES.map((city) => (
+                    <option key={city.id} value={city.id}>
+                      {city.name} · {city.region}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={onLocateLiveWeather}
+                  disabled={weatherLoading}
+                  data-testid="locate-live-weather-btn"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-[#DFDCD4] bg-white text-[#3F3D39] hover:border-[#18181B] hover:text-[#161618] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                >
+                  <LocateFixed className="w-3.5 h-3.5" />
+                  <span>定位当前位置</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onRefreshLiveWeather}
+                  disabled={weatherLoading}
+                  aria-label="刷新实时气象"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-[#DFDCD4] bg-white text-[#3F3D39] hover:border-[#18181B] hover:text-[#161618] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${weatherLoading ? 'animate-spin' : ''}`} />
+                  <span>刷新</span>
+                </button>
+              </div>
+
+              {liveWeather && (
+                <span className="text-[11px] text-[#737069] font-mono-num">
+                  数据源：{liveWeather.attributionText}
+                </span>
+              )}
+            </div>
+
+            {weatherLoading && !liveWeather ? (
+              <div className="rounded-lg bg-white border border-[#E6E3DB] px-4 py-3.5 flex items-center gap-2.5 text-xs text-[#6E6C66]">
+                <Loader2 className="w-4 h-4 animate-spin text-[#8A6D3B] shrink-0" />
+                <span>正在同步实时气温、相对湿度、降水概率与紫外线指数…</span>
+              </div>
+            ) : liveWeather ? (
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                <div className="rounded-lg bg-white border border-[#E6E3DB] px-3 py-2.5">
+                  <p className="text-[11px] text-[#737069]">实时气温 · {liveWeather.cityLabel}</p>
+                  <p className="mt-1 font-mono-num text-lg font-semibold text-[#161618]">
+                    {liveWeather.tempC}°C
+                  </p>
+                  <p className="text-[11px] text-[#5E5C56] truncate">
+                    体感 {liveWeather.feelsLikeC}°C · {liveWeather.conditionText}
+                  </p>
+                </div>
+
+                <div
+                  className={`rounded-lg border px-3 py-2.5 ${
+                    liveWeather.relativeHumidity >= 75
+                      ? 'bg-[#FBF7EE] border-[#DEC99B]'
+                      : 'bg-white border-[#E6E3DB]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <p className="text-[11px] text-[#737069]">相对湿度</p>
+                    <span className="text-[10px] font-semibold text-[#7A633C] whitespace-nowrap">
+                      {humiditySummary?.riskTag}
+                    </span>
+                  </div>
+                  <p className="mt-1 font-mono-num text-lg font-semibold text-[#161618]">
+                    {liveWeather.relativeHumidity}%
+                  </p>
+                  <p className="text-[11px] text-[#5E5C56] truncate">
+                    {humiditySummary?.levelLabel}
+                  </p>
+                </div>
+
+                <div
+                  className={`rounded-lg border px-3 py-2.5 ${
+                    liveWeather.rainProbabilityPct >= 45
+                      ? 'bg-[#F3F6F9] border-[#C5D3E0]'
+                      : 'bg-white border-[#E6E3DB]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <p className="text-[11px] text-[#737069]">降水概率</p>
+                    {liveWeather.rainProbabilityPct >= 45 && (
+                      <span className="text-[10px] font-semibold text-[#3B556E] whitespace-nowrap">
+                        防雨提示
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 font-mono-num text-lg font-semibold text-[#161618]">
+                    {liveWeather.rainProbabilityPct}%
+                  </p>
+                  <p className="text-[11px] text-[#5E5C56] truncate">
+                    {liveWeather.precipitationMm > 0
+                      ? `当前降水 ${liveWeather.precipitationMm} mm`
+                      : liveWeather.rainProbabilityPct >= 45
+                        ? '外出备伞与防泼水外搭'
+                        : '降雨风险较低'}
+                  </p>
+                </div>
+
+                <div
+                  className={`rounded-lg border px-3 py-2.5 ${
+                    liveWeather.uvIndex >= 6
+                      ? 'bg-[#FCF6EE] border-[#E3C8A8]'
+                      : 'bg-white border-[#E6E3DB]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <p className="text-[11px] text-[#737069]">紫外线 UV</p>
+                    {liveWeather.uvIndex >= 6 && (
+                      <span className="text-[10px] font-semibold text-[#8A5A2B] whitespace-nowrap">
+                        防晒护色
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 font-mono-num text-lg font-semibold text-[#161618]">
+                    UV {liveWeather.uvIndex}
+                  </p>
+                  <p className="text-[11px] text-[#5E5C56] truncate">
+                    {liveWeather.uvIndex >= 8
+                      ? '极强紫外线 · 避强光直晒'
+                      : liveWeather.uvIndex >= 6
+                        ? '强紫外线 · 保护桑蚕丝/深色'
+                        : liveWeather.uvIndex >= 3
+                          ? '中等紫外线'
+                          : '低紫外线 · 日照柔和'}
+                  </p>
+                </div>
+
+                <div className="col-span-2 sm:col-span-1 rounded-lg bg-white border border-[#E6E3DB] px-3 py-2.5">
+                  <p className="text-[11px] text-[#737069]">风速与匹配档位</p>
+                  <p className="mt-1 font-mono-num text-lg font-semibold text-[#161618]">
+                    {liveWeather.windKmh} <span className="text-xs font-normal text-[#737069]">km/h</span>
+                  </p>
+                  <p className="text-[11px] text-[#7A633C] truncate">
+                    自动匹配：{WEATHER_PRESETS[liveWeather.mappedPreset].label}
+                  </p>
+                </div>
+              </div>
+            ) : weatherError ? (
+              <div className="rounded-lg bg-white border border-[#E6D6D3] px-3.5 py-2.5 text-xs text-[#7D3A32] flex items-center justify-between gap-3">
+                <span>{weatherError}</span>
+                <button
+                  type="button"
+                  onClick={onRefreshLiveWeather}
+                  className="text-xs font-medium underline underline-offset-2 text-[#161618] shrink-0 cursor-pointer"
+                >
+                  重新检测
+                </button>
+              </div>
+            ) : null}
+
+            {/* Automatic Garment Care Advisories (Anti-Humidity / Rain / UV / Anti-Static) */}
+            {careAdvisories.length > 0 && (
+              <div
+                data-testid="weather-care-advisories"
+                className="grid grid-cols-1 md:grid-cols-3 gap-2.5"
+              >
+                {careAdvisories.slice(0, 3).map((adv) => {
+                  const toneClasses =
+                    adv.severity === 'alert'
+                      ? 'bg-white border-[#D9B98A] text-[#6B4E23]'
+                      : adv.severity === 'caution'
+                        ? 'bg-white border-[#CDD6DF] text-[#334A61]'
+                        : 'bg-white border-[#E4E1D9] text-[#5B5852]';
+                  return (
+                    <div
+                      key={adv.id}
+                      className={`rounded-lg border p-3 space-y-1.5 ${toneClasses}`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold">
+                          <CareCategoryIcon category={adv.category} />
+                          <span>{adv.tagLabel}</span>
+                        </span>
+                        <span className="text-[10px] font-medium text-[#7A7770] whitespace-nowrap">
+                          {adv.severity === 'alert'
+                            ? '重点防护'
+                            : adv.severity === 'caution'
+                              ? '建议关注'
+                              : '日常养护'}
+                        </span>
+                      </div>
+                      <p className="text-xs font-semibold text-[#161618] leading-snug">
+                        {adv.title}
+                      </p>
+                      <p className="text-[11px] text-[#5E5C56] leading-relaxed">
+                        {adv.detail}
+                      </p>
+                      {adv.matchedGarments.length > 0 && (
+                        <p className="text-[11px] text-[#7A633C] truncate pt-0.5">
+                          关联单品：{adv.matchedGarments.join('、')}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
             {/* Weather Presets */}
             <div className="lg:col-span-7 space-y-2">

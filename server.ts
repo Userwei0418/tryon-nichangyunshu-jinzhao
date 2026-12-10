@@ -9,6 +9,13 @@ import {
   sanitizeDecomposedItems,
   validateUploadedImagePayload,
 } from './src/utils/decomposeLogic';
+import {
+  localizeWeatherCondition,
+  mapTelemetryToWeatherPreset,
+  normalizeGoogleWeatherPayload,
+  type LiveDailyForecastEntry,
+  type LiveWeatherSnapshot,
+} from './src/utils/weatherCare';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -101,6 +108,214 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
+  });
+
+  // Real-time weather & humidity endpoint via Google Maps Platform Weather API (server-side proxy, zero CORS issues)
+  app.get('/api/weather/live', async (req, res) => {
+    const lat = Number(req.query.lat);
+    const lng = Number(req.query.lng);
+    const cityLabel =
+      typeof req.query.city === 'string' && req.query.city.trim()
+        ? req.query.city.trim().slice(0, 32)
+        : '当前位置';
+
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      lat < -90 ||
+      lat > 90 ||
+      lng < -180 ||
+      lng > 180
+    ) {
+      return res.status(400).json({ error: '经纬度参数无效，请重新选择城市或定位。' });
+    }
+
+    const mapsApiKey =
+      process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || '';
+    let quotaExceeded = false;
+
+    // Primary: Google Maps Platform Weather API (currentConditions + 4-day daily forecast)
+    if (mapsApiKey) {
+      try {
+        const baseParams = new URLSearchParams({
+          key: mapsApiKey,
+          'location.latitude': lat.toFixed(4),
+          'location.longitude': lng.toFixed(4),
+          unitsSystem: 'METRIC',
+          languageCode: 'zh-CN',
+        });
+        const forecastParams = new URLSearchParams(baseParams);
+        forecastParams.set('days', '4');
+
+        const [currResp, fcResp] = await Promise.all([
+          fetch(
+            `https://weather.googleapis.com/v1/currentConditions:lookup?${baseParams.toString()}`,
+            { signal: AbortSignal.timeout(7000) },
+          ),
+          fetch(
+            `https://weather.googleapis.com/v1/forecast/days:lookup?${forecastParams.toString()}`,
+            { signal: AbortSignal.timeout(7000) },
+          ),
+        ]);
+
+        const currJson = (await currResp.json().catch(() => ({}))) as Record<string, unknown>;
+        const errStatus = String(
+          (currJson.error as { status?: string } | undefined)?.status ?? '',
+        );
+
+        if (currResp.status === 429 || errStatus === 'RESOURCE_EXHAUSTED') {
+          quotaExceeded = true;
+        } else if (currResp.ok && currJson.temperature) {
+          const fcJson = fcResp.ok
+            ? ((await fcResp.json().catch(() => null)) as Record<string, unknown> | null)
+            : null;
+          const snapshot = normalizeGoogleWeatherPayload({
+            cityLabel,
+            lat,
+            lng,
+            current: currJson,
+            forecast: fcJson,
+          });
+          return res.json({ weather: snapshot, quotaExceeded: false });
+        }
+      } catch (err) {
+        console.warn('Google Weather API request failed, attempting Open-Meteo fallback:', err);
+      }
+    }
+
+    // Secondary regional fallback (e.g., territories outside Google Weather coverage or quota fallback)
+    try {
+      const omUrl = new URL('https://api.open-meteo.com/v1/forecast');
+      omUrl.searchParams.set('latitude', lat.toFixed(4));
+      omUrl.searchParams.set('longitude', lng.toFixed(4));
+      omUrl.searchParams.set(
+        'current',
+        'temperature_2m,apparent_temperature,relative_humidity_2m,precipitation,rain,weather_code,wind_speed_10m,uv_index',
+      );
+      omUrl.searchParams.set(
+        'daily',
+        'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,uv_index_max,relative_humidity_2m_mean',
+      );
+      omUrl.searchParams.set('forecast_days', '4');
+      omUrl.searchParams.set('timezone', 'auto');
+
+      const omResp = await fetch(omUrl.toString(), { signal: AbortSignal.timeout(7000) });
+      if (!omResp.ok) {
+        throw new Error(`Open-Meteo HTTP ${omResp.status}`);
+      }
+      const om = (await omResp.json()) as {
+        current?: Record<string, number | string>;
+        daily?: {
+          time?: string[];
+          temperature_2m_max?: number[];
+          temperature_2m_min?: number[];
+          precipitation_probability_max?: number[];
+          uv_index_max?: number[];
+          relative_humidity_2m_mean?: number[];
+          weather_code?: number[];
+        };
+      };
+
+      const wmoToType = (code: number): string => {
+        if (code === 0) return 'CLEAR';
+        if (code <= 2) return 'PARTLY_CLOUDY';
+        if (code === 3) return 'CLOUDY';
+        if (code >= 45 && code <= 48) return 'FOG';
+        if (code >= 51 && code <= 57) return 'DRIZZLE';
+        if (code >= 61 && code <= 65) return 'RAIN';
+        if (code >= 71 && code <= 77) return 'SNOW';
+        if (code >= 80 && code <= 82) return 'RAIN_SHOWERS';
+        if (code >= 95) return 'THUNDERSTORM';
+        return 'PARTLY_CLOUDY';
+      };
+
+      const curr = om.current ?? {};
+      const daily = om.daily ?? {};
+      const currCode = Number(curr.weather_code ?? 1);
+      const currType = wmoToType(currCode);
+      const tempC = Math.round(Number(curr.temperature_2m ?? 21));
+      const feelsLikeC = Math.round(Number(curr.apparent_temperature ?? tempC));
+      const relativeHumidity = Math.max(
+        0,
+        Math.min(100, Math.round(Number(curr.relative_humidity_2m ?? 58))),
+      );
+      const precipitationMm = Math.max(0, Number(curr.precipitation ?? curr.rain ?? 0));
+      const uvIndex = Math.max(0, Math.round(Number(curr.uv_index ?? daily.uv_index_max?.[0] ?? 3)));
+      const windKmh = Math.max(0, Math.round(Number(curr.wind_speed_10m ?? 10)));
+      const rainProbabilityPct = Math.max(
+        0,
+        Math.min(100, Math.round(Number(daily.precipitation_probability_max?.[0] ?? (precipitationMm > 0 ? 75 : 15)))),
+      );
+
+      const times = daily.time ?? [];
+      const dailyForecast: LiveDailyForecastEntry[] = times.slice(0, 4).map((dateIso, i) => {
+        const highC = Math.round(Number(daily.temperature_2m_max?.[i] ?? tempC + 2));
+        const lowC = Math.round(Number(daily.temperature_2m_min?.[i] ?? tempC - 5));
+        const rPct = Math.max(
+          0,
+          Math.min(100, Math.round(Number(daily.precipitation_probability_max?.[i] ?? rainProbabilityPct))),
+        );
+        const hPct = Math.max(
+          0,
+          Math.min(100, Math.round(Number(daily.relative_humidity_2m_mean?.[i] ?? relativeHumidity))),
+        );
+        const uIdx = Math.max(0, Math.round(Number(daily.uv_index_max?.[i] ?? uvIndex)));
+        const wType = wmoToType(Number(daily.weather_code?.[i] ?? currCode));
+        return {
+          dateIso,
+          highC,
+          lowC,
+          rainPct: rPct,
+          humidityPct: hPct,
+          uvIndex: uIdx,
+          conditionText: localizeWeatherCondition(wType),
+          weatherType: wType,
+          presetId: mapTelemetryToWeatherPreset({
+            tempC: Math.round((highC + lowC) / 2),
+            highC,
+            lowC,
+            rainProbabilityPct: rPct,
+            weatherType: wType,
+          }),
+        };
+      });
+
+      const snapshot: LiveWeatherSnapshot = {
+        cityLabel,
+        lat,
+        lng,
+        observedAt: String(curr.time ?? new Date().toISOString()),
+        source: 'open-meteo',
+        attributionText: 'Open-Meteo 实时气象',
+        tempC,
+        feelsLikeC,
+        relativeHumidity,
+        rainProbabilityPct,
+        precipitationMm,
+        uvIndex,
+        windKmh,
+        conditionText: localizeWeatherCondition(currType),
+        weatherType: currType,
+        mappedPreset: mapTelemetryToWeatherPreset({
+          tempC,
+          highC: dailyForecast[0]?.highC,
+          lowC: dailyForecast[0]?.lowC,
+          rainProbabilityPct,
+          precipitationMm,
+          weatherType: currType,
+        }),
+        dailyForecast,
+      };
+      return res.json({ weather: snapshot, quotaExceeded });
+    } catch (err) {
+      console.error('Live weather fallback failed:', err);
+      return res.status(quotaExceeded ? 429 : 502).json({
+        error: quotaExceeded
+          ? '实时气象配额暂满，已切换手动体感天气档位。'
+          : '实时气象拉取失败，请稍后重试或手动选择天气档位。',
+        quotaExceeded,
+      });
+    }
   });
 
   // Multimodal garment scanner: analyzes uploaded single garment photo
@@ -366,7 +581,8 @@ async function startServer() {
 - tailoringNote: 45-70字，基于画面点评肩线、腰线分割与面料层次
 - lightingFeedback: 25-40字，点评当前光线下的质感表现
 - stylingTip: 20-35字，一条可立即落地的实穿细节或配饰微调
-- occasion: 2个最契合的真实场合，用“ · ”隔开`,
+- occasion: 2个最契合的真实场合，用“ · ”隔开
+- suggestedLightingMood: 从 daylight / golden / runway-dark / tokyo-night 中选 1 个最能衬托这套穿搭面料与色调的影棚光影 ID`,
             },
           ],
         },
@@ -380,6 +596,10 @@ async function startServer() {
             lightingFeedback: { type: Type.STRING },
             stylingTip: { type: Type.STRING },
             occasion: { type: Type.STRING },
+            suggestedLightingMood: {
+              type: Type.STRING,
+              description: 'One of: daylight, golden, runway-dark, tokyo-night',
+            },
           },
           required: [
             'headline',
@@ -389,6 +609,7 @@ async function startServer() {
             'lightingFeedback',
             'stylingTip',
             'occasion',
+            'suggestedLightingMood',
           ],
         },
       });
@@ -398,6 +619,11 @@ async function startServer() {
         const n = Math.round(Number(v));
         return Number.isFinite(n) ? Math.max(70, Math.min(99, n)) : 88;
       };
+      const allowedMoods = new Set(['daylight', 'golden', 'runway-dark', 'tokyo-night']);
+      const rawSuggestedMood = String(parsed.suggestedLightingMood ?? '').trim();
+      const suggestedLightingMood = allowedMoods.has(rawSuggestedMood)
+        ? rawSuggestedMood
+        : 'daylight';
 
       return res.json({
         critique: {
@@ -408,6 +634,7 @@ async function startServer() {
           lightingFeedback: String(parsed.lightingFeedback ?? '').slice(0, 90),
           stylingTip: String(parsed.stylingTip ?? '').slice(0, 80),
           occasion: String(parsed.occasion ?? '都市通勤 · 艺廊看展').slice(0, 40),
+          suggestedLightingMood,
         },
         durationMs: Date.now() - startedAt,
         model,

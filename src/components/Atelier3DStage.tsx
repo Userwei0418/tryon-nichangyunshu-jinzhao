@@ -27,9 +27,11 @@ import type {
   Garment,
   LightingMoodId,
   OutfitSelection,
+  StudioSceneId,
   VirtualSelfProfile,
 } from '../types/wardrobe';
 import { LIGHTING_META } from '../utils/wardrobeLogic';
+import { DEFAULT_STUDIO_SCENE, resolveStudioScene } from '../utils/studioScenes';
 import type { SpatialMirrorHandle } from './SpatialMirrorStage';
 import {
   applyBodyMorphToGroup,
@@ -51,6 +53,8 @@ interface Atelier3DStageProps {
   wornList: Garment[];
   lightingMood: LightingMoodId;
   onLightingChange: (mood: LightingMoodId) => void;
+  studioScene?: StudioSceneId;
+  onStudioSceneChange?: (scene: StudioSceneId) => void;
   onCaptureLook: (snapshotUrl: string) => void;
 }
 
@@ -158,6 +162,7 @@ export const Atelier3DStage = forwardRef<SpatialMirrorHandle, Atelier3DStageProp
       wornList,
       lightingMood,
       onLightingChange,
+      studioScene = DEFAULT_STUDIO_SCENE,
       onCaptureLook,
     },
     ref,
@@ -673,7 +678,7 @@ export const Atelier3DStage = forwardRef<SpatialMirrorHandle, Atelier3DStageProp
       requestRenderRef.current();
     }, [profile, mannequinFinish]);
 
-    // 4. Sync Studio Lighting Mood (Daylight / Golden / Runway Dark / Tokyo Night)
+    // 4. Sync Studio Lighting Mood + Independent Studio Scene Palette
     useEffect(() => {
       const scene = sceneRef.current;
       const renderer = rendererRef.current;
@@ -681,8 +686,13 @@ export const Atelier3DStage = forwardRef<SpatialMirrorHandle, Atelier3DStageProp
       if (!scene || !renderer || !lights) return;
 
       const cfg = LIGHTING_CONFIGS[lightingMood];
-      scene.background = new THREE.Color(cfg.bg);
-      scene.fog = new THREE.FogExp2(cfg.bg, cfg.fogDensity);
+      const sceneSpec = resolveStudioScene(studioScene);
+      const useSceneColors = lightingMood === 'daylight';
+      const activeBg = useSceneColors ? sceneSpec.stage3dBgHex : cfg.bg;
+      const activeFloor = useSceneColors ? sceneSpec.stage3dFloorHex : cfg.floorColor;
+
+      scene.background = new THREE.Color(activeBg);
+      scene.fog = new THREE.FogExp2(activeBg, cfg.fogDensity);
       scene.environmentIntensity = cfg.envIntensity;
       renderer.toneMappingExposure = cfg.exposure;
 
@@ -693,14 +703,14 @@ export const Atelier3DStage = forwardRef<SpatialMirrorHandle, Atelier3DStageProp
       lights.hemi.intensity = cfg.hemiIntensity;
       lights.rim.color.set(cfg.rimColor);
       lights.rim.intensity = cfg.rimIntensity;
-      lights.floorMat.color.set(cfg.floorColor);
+      lights.floorMat.color.set(activeFloor);
 
       if (lights.softbox) {
         lights.softbox.color.set(lightingMood === 'tokyo-night' ? '#9EC5FF' : '#FFF8EC');
         lights.softbox.intensity = lightingMood === 'runway-dark' ? 0.85 : 0.95;
       }
       requestRenderRef.current();
-    }, [lightingMood]);
+    }, [lightingMood, studioScene]);
 
     // 5. Sync Auto-Spin & Exploded Layer View
     useEffect(() => {

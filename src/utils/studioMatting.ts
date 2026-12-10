@@ -307,6 +307,11 @@ export function computeStudioForegroundMask(
         edgeWeight = 16.5;
         colorWeight = 4.5;
         baseStep = 0.048;
+      } else if (wallDist < 0.075 && eb < 0.028 && stepColor < 0.026) {
+        // Uniform studio backdrop outside core spine: keep travel cost near-zero so the
+        // background wave reaches the exact silhouette edge without leaving a beige wall halo.
+        baseStep = 0.0014;
+        wallWeight = 0.24;
       }
 
       // Plinth & floor zone at bottom (ny > 0.835): let light stone plinth/floor clear cleanly up to dark/textured shoes

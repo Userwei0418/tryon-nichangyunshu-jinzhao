@@ -57,9 +57,13 @@ const ROADSHOW_ACTS: RoadshowAct[] = [
 
 interface RoadshowCueDrawerProps {
   onRunAct: (actId: RoadshowAct['id']) => void;
+  placement?: 'floating' | 'header';
 }
 
-export function RoadshowCueDrawer({ onRunAct }: RoadshowCueDrawerProps) {
+export function RoadshowCueDrawer({
+  onRunAct,
+  placement = 'floating',
+}: RoadshowCueDrawerProps) {
   const [open, setOpen] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
   const [activeAct, setActiveAct] = useState<RoadshowAct['id']>('act1');
@@ -117,14 +121,20 @@ export function RoadshowCueDrawer({ onRunAct }: RoadshowCueDrawerProps) {
 
   return (
     <>
-      {/* Discreet Desktop Presenter Launcher (hidden on mobile so consumer touch cards stay unobstructed) */}
-      <div className="hidden md:flex fixed bottom-4 left-4 z-30 items-center gap-1.5">
+      {/* Discreet Desktop Presenter Launcher (inline in header to prevent overlapping the Fitting Room dock) */}
+      <div
+        className={
+          placement === 'header'
+            ? 'hidden md:flex items-center gap-1.5'
+            : 'hidden md:flex fixed bottom-4 left-4 z-30 items-center gap-1.5'
+        }
+      >
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
           aria-label="打开竞赛路演 3 分钟脚本引导"
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#FAF9F6]/96 border border-[#D8D4CA] text-[#161618] hover:border-[#18181B] shadow-sm text-xs font-medium transition-colors cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#FAF9F6] border border-[#DDDAD2] text-[#161618] hover:border-[#18181B] text-xs font-medium transition-colors cursor-pointer"
         >
           <Presentation className="w-3.5 h-3.5 text-[#8A6D3B]" />
           <span>路演</span>
@@ -134,7 +144,7 @@ export function RoadshowCueDrawer({ onRunAct }: RoadshowCueDrawerProps) {
           onClick={() => setQrOpen(true)}
           aria-label="手机扫码双端同步体验"
           title="手机扫码体验"
-          className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-[#FAF9F6]/96 border border-[#D8D4CA] text-[#161618] hover:border-[#18181B] shadow-sm transition-colors cursor-pointer"
+          className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-[#FAF9F6] border border-[#DDDAD2] text-[#161618] hover:border-[#18181B] transition-colors cursor-pointer"
         >
           <QrCode className="w-3.5 h-3.5" />
         </button>
@@ -144,7 +154,11 @@ export function RoadshowCueDrawer({ onRunAct }: RoadshowCueDrawerProps) {
       {open && (
         <aside
           aria-label="竞赛路演 3 分钟提词面板"
-          className="fixed bottom-32 md:bottom-16 left-4 z-40 w-[min(370px,calc(100vw-2rem))] rounded-xl bg-[#FAF9F6] border border-[#D8D4CA] shadow-xl overflow-hidden"
+          className={
+            placement === 'header'
+              ? 'fixed top-[62px] right-4 z-40 w-[min(370px,calc(100vw-2rem))] rounded-xl bg-[#FAF9F6] border border-[#D8D4CA] shadow-xl overflow-hidden'
+              : 'fixed bottom-32 md:bottom-16 left-4 z-40 w-[min(370px,calc(100vw-2rem))] rounded-xl bg-[#FAF9F6] border border-[#D8D4CA] shadow-xl overflow-hidden'
+          }
         >
           <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-[#E5E3DC] bg-white">
             <div>

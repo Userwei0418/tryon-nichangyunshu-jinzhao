@@ -226,7 +226,9 @@ test('resolveMirrorLook matches exact editorial studio looks and activates tint 
   assert.equal(qipaoLook.asset.id, 'hs-qipao-column');
   assert.equal(qipaoLook.tintZone, 'none');
 
-  // Simultaneous dual-zone mix-and-match: espresso leather jacket + champagne silk blouse + denim
+  // Dual mix-and-match: espresso leather jacket + champagne silk blouse + denim
+  // Now resolves to jacket-trousers (exact jacket) + ivory-denim (exact raw indigo denim lower layer!),
+  // so only the top needs live tint while both jacket and denim are real photographed layers.
   const dualMix = resolveMirrorLook(
     {
       outerwearId: 'slate-cropped-jacket',
@@ -238,10 +240,9 @@ test('resolveMirrorLook matches exact editorial studio looks and activates tint 
     INITIAL_WARDROBE,
   );
   assert.equal(dualMix.asset.id, 'jacket-trousers');
-  assert.equal(dualMix.tintZone, 'bottom');
-  assert.equal(dualMix.tintColor, '#212D44');
-  assert.equal(dualMix.secondaryTintZone, 'top');
-  assert.equal(dualMix.secondaryTintColor, '#EBE2D2');
+  assert.equal(dualMix.lowerAsset?.id, 'ivory-denim');
+  assert.equal(dualMix.tintZone, 'top');
+  assert.equal(dualMix.tintColor, '#EBE2D2');
 
   // Huashang cross-module MaMian skirt resolves to dedicated 5-angle studio portrait
   const huashangMix = resolveMirrorLook(
@@ -255,13 +256,44 @@ test('resolveMirrorLook matches exact editorial studio looks and activates tint 
     INITIAL_WARDROBE,
   );
   assert.equal(huashangMix.asset.id, 'blazer-mamian');
+  assert.equal(huashangMix.lowerAsset, null);
   assert.equal(huashangMix.tintZone, 'none');
   assert.equal(huashangMix.asset.turntableUrls?.length, 5);
+
+  // Regression: "雾霾蓝开衫 × 鼠尾草百褶" keeps exact mist-blue cardigan on top + exact sage pleated skirt on bottom
+  // and NEVER resolves to a Chinese frog-clasp Huashang photo
+  const modernCardiganSkirt = resolveMirrorLook(
+    {
+      outerwearId: 'mist-blue-cardigan',
+      topId: 'champagne-silk-blouse',
+      bottomId: 'sage-pleated-skirt',
+      dressId: null,
+      shoesId: 'ivory-minimal-sneakers',
+    },
+    INITIAL_WARDROBE,
+  );
+  assert.equal(modernCardiganSkirt.asset.id, 'cardigan-denim');
+  assert.equal(modernCardiganSkirt.lowerAsset?.id, 'blouse-skirt');
+  assert.ok(!modernCardiganSkirt.asset.outerwearId?.startsWith('hs-'));
+  assert.ok(!modernCardiganSkirt.lowerAsset?.bottomId?.startsWith('hs-'));
+
+  // Regression: NO purely modern (non-Huashang) curated preset may resolve to a Huashang base photo
+  for (const preset of CURATED_LOOK_PRESETS) {
+    const presetWorn = resolveWornGarments(preset.outfit, INITIAL_WARDROBE);
+    if (presetWorn.list.some((g) => g.sourceModule === 'huashang')) continue;
+    const res = resolveMirrorLook(preset.outfit, INITIAL_WARDROBE);
+    assert.ok(
+      !res.asset.outerwearId?.startsWith('hs-') &&
+        !res.asset.dressId?.startsWith('hs-') &&
+        !res.lowerAsset?.bottomId?.startsWith('hs-'),
+      `Modern preset "${preset.title}" should not resolve to Huashang asset "${res.asset.id}"`,
+    );
+  }
 });
 
-test('single-garment clicks in Fitting Room ALWAYS switch to the matching studio look immediately', () => {
+test('single-garment clicks in Fitting Room ALWAYS preserve untouched garments while updating the clicked slot', () => {
   // Bug regression 1: Wearing velvet vest + champagne blouse + oat trousers + loafers,
-  // clicking smoke-sage trench MUST switch to sage-trench-denim (NOT stay stuck on velvet-vest!)
+  // clicking smoke-sage trench switches upper to sage-trench-denim AND keeps oat trousers via lowerAsset!
   const velvetOutfit = {
     outerwearId: 'hs-velvet-vest',
     topId: 'champagne-silk-blouse',
@@ -275,6 +307,7 @@ test('single-garment clicks in Fitting Room ALWAYS switch to the matching studio
   });
   const trenchResolved = resolveMirrorLook(afterTrenchClick.outfit, INITIAL_WARDROBE, 'outerwear');
   assert.equal(trenchResolved.asset.id, 'sage-trench-denim');
+  assert.equal(trenchResolved.lowerAsset?.bottomId, 'oat-tailored-trousers');
 
   // Bug regression 2: Wearing trench, clicking champagne slip dress uncovers trench & shows champagne-dress
   const afterChampagneDress = applyFittingRoomGarmentClick(afterTrenchClick.outfit, {
@@ -285,9 +318,11 @@ test('single-garment clicks in Fitting Room ALWAYS switch to the matching studio
   assert.equal(afterChampagneDress.outfit.outerwearId, null);
   const dressResolved = resolveMirrorLook(afterChampagneDress.outfit, INITIAL_WARDROBE, 'dress');
   assert.equal(dressResolved.asset.id, 'champagne-dress');
+  assert.equal(dressResolved.lowerAsset, null);
   assert.equal(dressResolved.tintZone, 'none');
 
   // Bug regression 3: Wearing trench, clicking Huashang pankou top uncovers trench & shows pankou-denim
+  // while STILL keeping the user's worn oat trousers via lowerAsset!
   const afterPankou = applyFittingRoomGarmentClick(afterTrenchClick.outfit, {
     id: 'hs-pankou-top',
     category: 'top',
@@ -295,14 +330,41 @@ test('single-garment clicks in Fitting Room ALWAYS switch to the matching studio
   assert.equal(afterPankou.autoUncoveredOuterwear, true);
   const pankouResolved = resolveMirrorLook(afterPankou.outfit, INITIAL_WARDROBE, 'top');
   assert.equal(pankouResolved.asset.id, 'pankou-denim');
+  assert.equal(pankouResolved.lowerAsset?.bottomId, 'oat-tailored-trousers');
 
-  // Bug regression 4: Wearing camel coat + denim, clicking Huashang MaMian skirt switches to blazer-mamian
+  // Bug regression 4 (Independent upper/lower guarantee):
+  // Wearing camel coat + indigo denim, clicking Huashang MaMian skirt MUST keep the camel coat
+  // on top and independently composite the real Qingdai MaMian skirt below (never turning coat into blazer!).
   const afterMamian = applyFittingRoomGarmentClick(DEFAULT_OUTFIT, {
     id: 'hs-mamian-skirt',
     category: 'bottom',
   });
   const mamianResolved = resolveMirrorLook(afterMamian.outfit, INITIAL_WARDROBE, 'bottom');
-  assert.equal(mamianResolved.asset.id, 'blazer-mamian');
+  assert.equal(mamianResolved.asset.outerwearId, 'camel-wool-coat');
+  assert.equal(mamianResolved.lowerAsset?.bottomId, 'hs-mamian-skirt');
+
+  // Bug regression 5: Switching ONLY the top on top-only separates keeps the worn bottom unchanged
+  const topSwap = resolveMirrorLook(
+    {
+      outerwearId: null,
+      topId: 'cocoa-merino-polo',
+      bottomId: 'sage-pleated-skirt',
+      dressId: null,
+      shoesId: 'ivory-minimal-sneakers',
+    },
+    INITIAL_WARDROBE,
+    'top',
+  );
+  assert.equal(topSwap.asset.topId, 'cocoa-merino-polo');
+  assert.equal(topSwap.lowerAsset?.bottomId, 'sage-pleated-skirt');
+
+  // Bug regression 6: Clicking a regular inner blouse under camel coat keeps the camel coat ON
+  const blouseUnderCoat = applyFittingRoomGarmentClick(DEFAULT_OUTFIT, {
+    id: 'champagne-silk-blouse',
+    category: 'top',
+  });
+  assert.equal(blouseUnderCoat.autoUncoveredOuterwear, false);
+  assert.equal(blouseUnderCoat.outfit.outerwearId, 'camel-wool-coat');
 
   // Dedicated blouse + pleated skirt studio look
   const blouseSkirt = resolveMirrorLook(
@@ -375,9 +437,399 @@ test('single-garment clicks in Fitting Room ALWAYS switch to the matching studio
   assert.equal(multiAngleAssets.length, 10);
   for (const asset of multiAngleAssets) {
     assert.equal(asset.turntableUrls?.length, 5, `${asset.id} should support full 5-angle turnaround`);
+    assert.equal(asset.turntableAngles?.length, 5, `${asset.id} must declare 5 true turntableAngles`);
+  }
+  const loopingAssets = multiAngleAssets.filter((a) => a.is360Loop);
+  const legacyArcAssets = multiAngleAssets.filter((a) => !a.is360Loop);
+  assert.equal(loopingAssets.length, 6);
+  assert.equal(legacyArcAssets.length, 4);
+  for (const asset of loopingAssets) {
+    assert.deepEqual(
+      asset.turntableAngles?.map((a) => a.deg),
+      [-135, -45, 0, 45, 135],
+    );
+  }
+  for (const asset of legacyArcAssets) {
+    assert.deepEqual(
+      asset.turntableAngles?.map((a) => a.deg),
+      [-45, -22, 0, 32, 60],
+    );
   }
   for (const preset of CURATED_LOOK_PRESETS) {
     assert.ok(!preset.subtitle.includes('3 视角'), `${preset.id} should not say 3 视角`);
   }
+
+  // Newly expanded editorial studio looks resolve accurately with zero unintended tint fallback
+  const burgundyLook = resolveMirrorLook(
+    {
+      outerwearId: 'burgundy-belted-coat',
+      topId: 'ivory-merino-knit',
+      bottomId: 'oat-tailored-trousers',
+      dressId: null,
+      shoesId: 'espresso-ankle-boots',
+    },
+    INITIAL_WARDROBE,
+    'outerwear',
+  );
+  assert.equal(burgundyLook.asset.id, 'burgundy-trousers');
+  assert.equal(burgundyLook.tintZone, 'none');
+
+  const tweedLook = resolveMirrorLook(
+    {
+      outerwearId: 'ivory-tweed-jacket',
+      topId: 'ivory-merino-knit',
+      bottomId: 'indigo-wide-denim',
+      dressId: null,
+      shoesId: 'obsidian-penny-loafers',
+    },
+    INITIAL_WARDROBE,
+    'outerwear',
+  );
+  assert.equal(tweedLook.asset.id, 'tweed-denim');
+  assert.equal(tweedLook.tintZone, 'none');
+
+  const songBrocadeLook = resolveMirrorLook(
+    {
+      outerwearId: 'hs-songbrocade-coat',
+      topId: 'hs-pankou-top',
+      bottomId: 'hs-mamian-skirt',
+      dressId: null,
+      shoesId: 'obsidian-penny-loafers',
+    },
+    INITIAL_WARDROBE,
+    'outerwear',
+  );
+  assert.equal(songBrocadeLook.asset.id, 'hs-songbrocade-mamian');
+  assert.equal(songBrocadeLook.tintZone, 'none');
+  assert.equal(INITIAL_WARDROBE.length, 50);
+  assert.equal(MIRROR_LOOK_ASSETS.length, 38);
 });
+
+test('50 digital garment assets and 72 curated look presets are complete, unique, and all Oriental + couture studio looks resolve directly', () => {
+  assert.equal(INITIAL_WARDROBE.length, 50);
+  const garmentIdSet = new Set(INITIAL_WARDROBE.map((g) => g.id));
+  assert.equal(garmentIdSet.size, 50, 'All 50 initial garments must have unique IDs');
+  const huashangCount = INITIAL_WARDROBE.filter((g) => g.sourceModule === 'huashang').length;
+  assert.ok(huashangCount >= 13, `Expected >= 13 Oriental heritage garments, got ${huashangCount}`);
+
+  assert.equal(CURATED_LOOK_PRESETS.length, 72);
+
+  const wardrobeIds = new Set(INITIAL_WARDROBE.map((g) => g.id));
+  const presetIds = new Set<string>();
+  const outfitTuples = new Set<string>();
+
+  for (const preset of CURATED_LOOK_PRESETS) {
+    assert.ok(!presetIds.has(preset.id), `Duplicate preset id: ${preset.id}`);
+    presetIds.add(preset.id);
+
+    const { outerwearId, topId, bottomId, dressId, shoesId } = preset.outfit;
+    for (const id of [outerwearId, topId, bottomId, dressId, shoesId]) {
+      if (id) {
+        assert.ok(wardrobeIds.has(id), `Preset ${preset.id} references unknown garment ${id}`);
+      }
+    }
+
+    const tupleKey = `${outerwearId ?? '-'}|${topId ?? '-'}|${bottomId ?? '-'}|${dressId ?? '-'}|${shoesId ?? '-'}`;
+    assert.ok(!outfitTuples.has(tupleKey), `Duplicate outfit combination in preset ${preset.id}: ${tupleKey}`);
+    outfitTuples.add(tupleKey);
+  }
+
+  const newStudioCases: Array<{ expectedAssetId: string; outfit: Parameters<typeof resolveMirrorLook>[0] }> = [
+    {
+      expectedAssetId: 'navy-trench-trousers',
+      outfit: {
+        outerwearId: 'navy-double-trench',
+        topId: 'crisp-poplin-shirt',
+        bottomId: 'oat-tailored-trousers',
+        dressId: null,
+        shoesId: 'obsidian-penny-loafers',
+      },
+    },
+    {
+      expectedAssetId: 'mocha-suit-set',
+      outfit: {
+        outerwearId: 'mocha-relaxed-blazer',
+        topId: 'champagne-silk-blouse',
+        bottomId: 'mocha-wide-trousers',
+        dressId: null,
+        shoesId: 'espresso-ankle-boots',
+      },
+    },
+    {
+      expectedAssetId: 'emerald-silk-look',
+      outfit: {
+        outerwearId: null,
+        topId: null,
+        bottomId: null,
+        dressId: 'emerald-silk-gown',
+        shoesId: 'obsidian-penny-loafers',
+      },
+    },
+    {
+      expectedAssetId: 'oat-cable-skirt',
+      outfit: {
+        outerwearId: null,
+        topId: 'oat-cable-sweater',
+        bottomId: 'sage-pleated-skirt',
+        dressId: null,
+        shoesId: 'espresso-ankle-boots',
+      },
+    },
+    {
+      expectedAssetId: 'hs-ink-cape-dress',
+      outfit: {
+        outerwearId: 'hs-ink-cape',
+        topId: null,
+        bottomId: null,
+        dressId: 'obsidian-column-dress',
+        shoesId: 'obsidian-penny-loafers',
+      },
+    },
+    {
+      expectedAssetId: 'hs-gold-aoqun-look',
+      outfit: {
+        outerwearId: 'hs-gold-ao',
+        topId: 'hs-pankou-top',
+        bottomId: 'hs-mamian-skirt',
+        dressId: null,
+        shoesId: 'obsidian-penny-loafers',
+      },
+    },
+    {
+      expectedAssetId: 'cream-shearling-denim',
+      outfit: {
+        outerwearId: 'cream-shearling-jacket',
+        topId: 'ivory-merino-knit',
+        bottomId: 'indigo-wide-denim',
+        dressId: null,
+        shoesId: 'caramel-suede-loafers',
+      },
+    },
+    {
+      expectedAssetId: 'olive-safari-trousers',
+      outfit: {
+        outerwearId: 'olive-belted-safari',
+        topId: 'ivory-merino-knit',
+        bottomId: 'oat-tailored-trousers',
+        dressId: null,
+        shoesId: 'caramel-suede-loafers',
+      },
+    },
+    {
+      expectedAssetId: 'cocoa-caramel-skirt',
+      outfit: {
+        outerwearId: null,
+        topId: 'cocoa-merino-polo',
+        bottomId: 'caramel-satin-midi',
+        dressId: null,
+        shoesId: 'espresso-ankle-boots',
+      },
+    },
+    {
+      expectedAssetId: 'ivory-linen-suit',
+      outfit: {
+        outerwearId: 'ivory-linen-blazer',
+        topId: 'crisp-poplin-shirt',
+        bottomId: 'linen-wide-trousers',
+        dressId: null,
+        shoesId: 'ivory-minimal-sneakers',
+      },
+    },
+    {
+      expectedAssetId: 'crimson-knit-dress',
+      outfit: {
+        outerwearId: null,
+        topId: null,
+        bottomId: null,
+        dressId: 'crimson-rib-dress',
+        shoesId: 'espresso-ankle-boots',
+      },
+    },
+    {
+      expectedAssetId: 'hs-celadon-skirt',
+      outfit: {
+        outerwearId: 'hs-celadon-jacket',
+        topId: 'hs-pankou-top',
+        bottomId: 'sage-pleated-skirt',
+        dressId: null,
+        shoesId: 'obsidian-penny-loafers',
+      },
+    },
+    {
+      expectedAssetId: 'hs-xiangyunsha-trousers',
+      outfit: {
+        outerwearId: 'hs-xiangyunsha-coat',
+        topId: 'ivory-merino-knit',
+        bottomId: 'obsidian-crepe-trousers',
+        dressId: null,
+        shoesId: 'obsidian-penny-loafers',
+      },
+    },
+    {
+      expectedAssetId: 'hs-lotus-beizi-look',
+      outfit: {
+        outerwearId: 'hs-lotus-beizi',
+        topId: 'ivory-silk-camisole',
+        bottomId: 'sage-pleated-skirt',
+        dressId: null,
+        shoesId: 'obsidian-penny-loafers',
+      },
+    },
+    {
+      expectedAssetId: 'hs-indigo-qizhuang-look',
+      outfit: {
+        outerwearId: null,
+        topId: null,
+        bottomId: null,
+        dressId: 'hs-indigo-qizhuang',
+        shoesId: 'obsidian-penny-loafers',
+      },
+    },
+    {
+      expectedAssetId: 'dove-cape-couture',
+      outfit: {
+        outerwearId: 'dove-cashmere-cape',
+        topId: 'ivory-merino-knit',
+        bottomId: 'obsidian-crepe-trousers',
+        dressId: null,
+        shoesId: 'obsidian-patent-boots',
+      },
+    },
+    {
+      expectedAssetId: 'plum-velvet-couture',
+      outfit: {
+        outerwearId: 'plum-velvet-blazer',
+        topId: 'champagne-silk-blouse',
+        bottomId: 'obsidian-crepe-trousers',
+        dressId: null,
+        shoesId: 'obsidian-patent-boots',
+      },
+    },
+    {
+      expectedAssetId: 'hs-jade-cinnabar-mamian',
+      outfit: {
+        outerwearId: null,
+        topId: 'hs-jade-pankou-top',
+        bottomId: 'hs-cinnabar-mamian',
+        dressId: null,
+        shoesId: 'caramel-suede-loafers',
+      },
+    },
+  ];
+
+  for (const item of newStudioCases) {
+    const resolved = resolveMirrorLook(item.outfit, INITIAL_WARDROBE);
+    assert.equal(resolved.asset.id, item.expectedAssetId);
+    assert.equal(resolved.tintZone, 'none');
+  }
+});
+
+test('fitting room audit regressions: 50/50 garments visibly update, 72/72 presets cover every worn slot, outerwear+dress & shoes splice cleanly', () => {
+  // 1. Clicking ANY of the 50 non-worn garments from DEFAULT_OUTFIT produces a distinct visual state (including all shoes!)
+  const base = resolveMirrorLook(DEFAULT_OUTFIT, INITIAL_WARDROBE);
+  for (const g of INITIAL_WARDROBE) {
+    if (Object.values(DEFAULT_OUTFIT).includes(g.id)) continue;
+    const { outfit: next } = applyFittingRoomGarmentClick(DEFAULT_OUTFIT, g);
+    const res = resolveMirrorLook(next, INITIAL_WARDROBE, g.category);
+    const changed =
+      res.asset.id !== base.asset.id ||
+      (res.lowerAsset?.id ?? null) !== (base.lowerAsset?.id ?? null) ||
+      (res.shoesAsset?.id ?? null) !== (base.shoesAsset?.id ?? null) ||
+      res.tintZone !== base.tintZone ||
+      res.tintColor !== base.tintColor ||
+      res.secondaryTintZone !== base.secondaryTintZone;
+    assert.ok(changed, `Clicking garment ${g.category}:${g.id} from DEFAULT_OUTFIT must produce a visible change`);
+  }
+
+  // 2. Clicking hs-mamian-skirt NEVER replaces a mocha blazer or adds a blazer onto a standalone knit
+  const mochaMamian = resolveMirrorLook(
+    {
+      outerwearId: 'mocha-relaxed-blazer',
+      topId: 'ivory-merino-knit',
+      bottomId: 'hs-mamian-skirt',
+      dressId: null,
+      shoesId: 'espresso-ankle-boots',
+    },
+    INITIAL_WARDROBE,
+    'bottom',
+  );
+  assert.equal(mochaMamian.asset.id, 'mocha-suit-set');
+  assert.equal(mochaMamian.lowerAsset?.bottomId, 'hs-mamian-skirt');
+
+  const knitMamian = resolveMirrorLook(
+    {
+      outerwearId: null,
+      topId: 'ivory-merino-knit',
+      bottomId: 'hs-mamian-skirt',
+      dressId: null,
+      shoesId: 'espresso-ankle-boots',
+    },
+    INITIAL_WARDROBE,
+    'bottom',
+  );
+  assert.equal(knitMamian.asset.outerwearId, null);
+  assert.equal(knitMamian.asset.topId, 'ivory-merino-knit');
+  assert.equal(knitMamian.lowerAsset?.bottomId, 'hs-mamian-skirt');
+
+  // 3. Outerwear + Dress layering composites real coat/blazer/cape on top + real dress below
+  const capeCrimson = resolveMirrorLook(
+    {
+      outerwearId: 'dove-cashmere-cape',
+      topId: null,
+      bottomId: null,
+      dressId: 'crimson-rib-dress',
+      shoesId: 'obsidian-patent-boots',
+    },
+    INITIAL_WARDROBE,
+  );
+  assert.equal(capeCrimson.asset.outerwearId, 'dove-cashmere-cape');
+  assert.equal(capeCrimson.lowerAsset?.dressId, 'crimson-rib-dress');
+
+  // 4. All 72 curated presets cover every worn outerwear, dress, bottom, standalone top, AND shoes
+  for (const preset of CURATED_LOOK_PRESETS) {
+    const res = resolveMirrorLook(preset.outfit, INITIAL_WARDROBE);
+    const effBottom = res.lowerAsset ?? res.asset;
+    const effShoes = res.shoesAsset ?? effBottom;
+    if (preset.outfit.outerwearId) {
+      assert.ok(
+        res.asset.outerwearId === preset.outfit.outerwearId ||
+          res.tintZone === 'outerwear' ||
+          res.secondaryTintZone === 'outerwear',
+        `Preset ${preset.id} lost outerwear ${preset.outfit.outerwearId}`,
+      );
+    }
+    if (preset.outfit.dressId) {
+      assert.ok(
+        res.asset.dressId === preset.outfit.dressId ||
+          res.lowerAsset?.dressId === preset.outfit.dressId ||
+          res.tintZone === 'dress' ||
+          res.secondaryTintZone === 'dress',
+        `Preset ${preset.id} lost dress ${preset.outfit.dressId}`,
+      );
+    }
+    if (preset.outfit.bottomId) {
+      assert.ok(
+        effBottom.bottomId === preset.outfit.bottomId ||
+          res.tintZone === 'bottom' ||
+          res.secondaryTintZone === 'bottom',
+        `Preset ${preset.id} lost bottom ${preset.outfit.bottomId}`,
+      );
+    }
+    if (preset.outfit.shoesId) {
+      assert.equal(
+        effShoes.shoesId,
+        preset.outfit.shoesId,
+        `Preset ${preset.id} lost shoes ${preset.outfit.shoesId}`,
+      );
+    }
+    // All 10 multi-angle curated presets preserve native 5-angle turntables (zero splice override)
+    if (preset.isMultiAngle) {
+      assert.equal(res.lowerAsset, null, `Multi-angle preset ${preset.id} should stay native`);
+      assert.equal(res.shoesAsset, null, `Multi-angle preset ${preset.id} should stay native`);
+    }
+  }
+});
+
+
+
 

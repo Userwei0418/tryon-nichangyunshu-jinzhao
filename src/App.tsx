@@ -11,6 +11,7 @@ import type {
   OutfitSelection,
   SavedLook,
   StorageZone,
+  StudioSceneId,
   VirtualSelfProfile,
   WeatherPresetId,
   WearLog,
@@ -40,6 +41,7 @@ import {
 import {
   SpatialMirrorStage,
   type SpatialMirrorHandle,
+  type StudioPlateMirrorOverride,
 } from './components/SpatialMirrorStage';
 import { Atelier3DStage } from './components/Atelier3DStage';
 import { StylingDrawer } from './components/StylingDrawer';
@@ -48,8 +50,23 @@ import { ClosetArchiveView } from './components/ClosetArchiveView';
 import { LookbookView, type OutfitsSubTab } from './components/LookbookView';
 import { GarmentScannerModal, type ScannerModalMode } from './components/GarmentScannerModal';
 import { L2StudioCompareModal } from './components/L2StudioCompareModal';
+import { OutfitExportStudioModal } from './components/OutfitExportStudioModal';
 import { RoadshowCueDrawer, type RoadshowAct } from './components/RoadshowCueDrawer';
 import type { L2StudioRenderRecord } from './utils/l2StudioCompositor';
+import {
+  applySeasonalArchiveBatch,
+  applySeasonalRestoreBatch,
+  type SeasonalContainerZone,
+} from './utils/seasonalStorage';
+import { DEFAULT_FILM_LOOK, type FilmLookConfig } from './utils/filmLook';
+import { DEFAULT_STUDIO_SCENE, isValidStudioSceneId } from './utils/studioScenes';
+import type { ExportTemplateId, OutfitExportSubject } from './utils/outfitExportEngine';
+import {
+  generateWeatherCareAdvisories,
+  LIVE_WEATHER_CITIES,
+  type LiveWeatherCity,
+  type LiveWeatherSnapshot,
+} from './utils/weatherCare';
 
 const STORAGE_KEYS = {
   accountMode: 'yixu_account_mode_v2',
@@ -61,6 +78,7 @@ const STORAGE_KEYS = {
   freshWearLogs: 'yixu_fresh_wear_logs_v2',
   outfit: 'yixu_current_outfit_v2',
   profile: 'atelier_mirror_profile_v1',
+  studioScene: 'yixu_studio_scene_v1',
 };
 
 function loadJson<T>(key: string, fallback: T): T {
@@ -90,9 +108,31 @@ export default function App() {
   const [scannerInitialMode, setScannerInitialMode] = useState<ScannerModalMode>('manual');
   const [l2ModalOpen, setL2ModalOpen] = useState(false);
   const [l2History, setL2History] = useState<L2StudioRenderRecord[]>([]);
+  const [studioPlateOverride, setStudioPlateOverride] =
+    useState<StudioPlateMirrorOverride | null>(null);
   const [lightingMood, setLightingMood] = useState<LightingMoodId>('daylight');
+  const [studioScene, setStudioScene] = useState<StudioSceneId>(() => {
+    const saved = loadJson<unknown>(STORAGE_KEYS.studioScene, DEFAULT_STUDIO_SCENE);
+    return isValidStudioSceneId(saved) ? saved : DEFAULT_STUDIO_SCENE;
+  });
+  const [filmLook, setFilmLook] = useState<FilmLookConfig>(DEFAULT_FILM_LOOK);
   const [focusCategory, setFocusCategory] = useState<GarmentCategory | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  // Fitting Room PDF / Poster Export Studio state
+  const [fittingExportOpen, setFittingExportOpen] = useState(false);
+  const [fittingExportSnapshot, setFittingExportSnapshot] = useState<string | undefined>(
+    undefined,
+  );
+  const [fittingExportTemplate, setFittingExportTemplate] =
+    useState<ExportTemplateId>('checklist-pdf');
+
+  // Real-Time Weather & Humidity Telemetry + GMP Demo Key Quota Guard
+  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
+  const [selectedCityId, setSelectedCityId] = useState<string>(LIVE_WEATHER_CITIES[0].id);
+  const [liveWeather, setLiveWeather] = useState<LiveWeatherSnapshot | null>(null);
+  const [weatherLoading, setWeatherLoading] = useState<boolean>(false);
+  const [weatherError, setWeatherError] = useState<string | null>(null);
 
   // Today decision inputs
   const [weather, setWeather] = useState<WeatherPresetId>('temp-swing');
@@ -117,18 +157,9 @@ export default function App() {
         return !ng.imageUrl && latestImg ? { ...ng, imageUrl: latestImg } : ng;
       });
       const existingIds = new Set(hydrated.map((g) => g.id));
-      const newSeedIds = new Set([
-        'sage-storm-trench',
-        'champagne-silk-blouse',
-        'mist-blue-cardigan',
-        'hs-velvet-vest',
-        'champagne-slip-dress',
-        'ivory-minimal-sneakers',
-        'hs-qipao-dress',
-      ]);
-      const newSeedAdditions = INITIAL_WARDROBE.filter(
-        (g) => newSeedIds.has(g.id) && !existingIds.has(g.id),
-      ).map(normalizeGarment);
+      const newSeedAdditions = INITIAL_WARDROBE.filter((g) => !existingIds.has(g.id)).map(
+        normalizeGarment,
+      );
       return [...hydrated, ...newSeedAdditions];
     }
     return INITIAL_WARDROBE.map(normalizeGarment);
@@ -153,17 +184,7 @@ export default function App() {
           : look,
       );
       const existingIds = new Set(patched.map((l) => l.id));
-      const addedSeedLookIds = new Set([
-        'seed-look-pankou-denim',
-        'seed-look-jacket-trousers',
-        'seed-look-rainy-trench',
-        'seed-look-velvet-vest',
-        'seed-look-cardigan-casual',
-        'seed-look-hs-qipao',
-      ]);
-      const addedSeeds = seedLooks.filter(
-        (l) => addedSeedLookIds.has(l.id) && !existingIds.has(l.id),
-      );
+      const addedSeeds = seedLooks.filter((l) => !existingIds.has(l.id));
       return [...patched, ...addedSeeds];
     }
     return seedLooks;
@@ -219,6 +240,7 @@ export default function App() {
   useEffect(() => saveJson(STORAGE_KEYS.freshWearLogs, freshWearLogs), [freshWearLogs]);
   useEffect(() => saveJson(STORAGE_KEYS.outfit, outfit), [outfit]);
   useEffect(() => saveJson(STORAGE_KEYS.profile, profile), [profile]);
+  useEffect(() => saveJson(STORAGE_KEYS.studioScene, studioScene), [studioScene]);
   useEffect(() => {
     window.scrollTo({ top: 0 });
   }, [section]);
@@ -235,10 +257,153 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [scannerOpen, l2ModalOpen]);
 
+  useEffect(() => {
+    const onQuotaExceeded = () => setGmpQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
+  }, []);
+
+  const fetchLiveWeather = async (
+    lat: number,
+    lng: number,
+    cityLabel: string,
+    syncPreset = true,
+  ) => {
+    setWeatherLoading(true);
+    setWeatherError(null);
+    try {
+      const params = new URLSearchParams({
+        lat: String(lat),
+        lng: String(lng),
+        city: cityLabel,
+      });
+      const resp = await fetch(`/api/weather/live?${params.toString()}`);
+      const payload = (await resp.json().catch(() => ({}))) as {
+        weather?: LiveWeatherSnapshot;
+        quotaExceeded?: boolean;
+        error?: string;
+      };
+      if (resp.status === 429 || payload.quotaExceeded) {
+        window.dispatchEvent(new Event('gmp-quota-exceeded'));
+      }
+      if (!resp.ok || !payload.weather) {
+        setWeatherError(payload.error || '暂时无法获取实时气象数据，可手动切换天气档位。');
+      } else {
+        setLiveWeather(payload.weather);
+        if (syncPreset) {
+          setWeather(payload.weather.mappedPreset);
+        }
+      }
+    } catch {
+      setWeatherError('实时气象网络请求失败，可稍后点击刷新重试。');
+    } finally {
+      setWeatherLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    const defaultCity = LIVE_WEATHER_CITIES[0];
+    void fetchLiveWeather(defaultCity.lat, defaultCity.lng, defaultCity.name, true);
+  }, []);
+
+  const handleSelectWeatherCity = (city: LiveWeatherCity) => {
+    setSelectedCityId(city.id);
+    void fetchLiveWeather(city.lat, city.lng, city.name, true);
+  };
+
+  const handleLocateLiveWeather = () => {
+    if (!navigator.geolocation) {
+      showNotice('当前浏览器暂不支持定位，请直接从城市列表切换');
+      return;
+    }
+    setWeatherLoading(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setSelectedCityId('custom');
+        void fetchLiveWeather(
+          Number(pos.coords.latitude.toFixed(4)),
+          Number(pos.coords.longitude.toFixed(4)),
+          '当前位置',
+          true,
+        );
+      },
+      () => {
+        setWeatherLoading(false);
+        showNotice('未能获取定位权限，已保留当前监测城市');
+      },
+      { enableHighAccuracy: false, timeout: 8000, maximumAge: 300000 },
+    );
+  };
+
+  const handleRefreshLiveWeather = () => {
+    if (liveWeather) {
+      void fetchLiveWeather(liveWeather.lat, liveWeather.lng, liveWeather.cityLabel, true);
+      return;
+    }
+    const city =
+      LIVE_WEATHER_CITIES.find((c) => c.id === selectedCityId) ?? LIVE_WEATHER_CITIES[0];
+    void fetchLiveWeather(city.lat, city.lng, city.name, true);
+  };
+
+  const careAdvisories = useMemo(
+    () => (liveWeather ? generateWeatherCareAdvisories(liveWeather, wardrobe) : []),
+    [liveWeather, wardrobe],
+  );
+
   const worn = useMemo(
     () => resolveWornGarments(outfit, wardrobe),
     [outfit, wardrobe],
   );
+
+  const currentOutfitKey = useMemo(
+    () =>
+      [
+        outfit.outerwearId ?? '-',
+        outfit.topId ?? '-',
+        outfit.dressId ?? '-',
+        outfit.bottomId ?? '-',
+        outfit.shoesId ?? '-',
+      ].join('|'),
+    [outfit],
+  );
+
+  const fittingExportSubject = useMemo<OutfitExportSubject>(
+    () => ({
+      id: `fitting-live-${currentOutfitKey}`,
+      title:
+        worn.list.length > 0
+          ? worn.list
+              .slice(0, 2)
+              .map((g) => g.name)
+              .join(' × ')
+          : '试衣间实时穿搭方案',
+      createdAt: todayDate,
+      lightingMood,
+      occasion,
+      outfit,
+      note: `${profile.heightCm}cm · ${LIGHTING_META[lightingMood].label}实时定格`,
+      includesHuashang: worn.list.some((g) => g.sourceModule === 'huashang'),
+      snapshotDataUrl: fittingExportSnapshot,
+      sourceLabel: '试衣间实时方案',
+    }),
+    [
+      currentOutfitKey,
+      worn.list,
+      todayDate,
+      lightingMood,
+      occasion,
+      outfit,
+      profile.heightCm,
+      fittingExportSnapshot,
+    ],
+  );
+
+  const handleOpenFittingExport = (template: ExportTemplateId = 'checklist-pdf') => {
+    const snap = stageRef.current?.captureSnapshot() ?? undefined;
+    setFittingExportSnapshot(snap);
+    setFittingExportTemplate(template);
+    setFittingExportOpen(true);
+  };
 
   const openAddModal = (mode: ScannerModalMode = 'manual') => {
     setScannerInitialMode(mode);
@@ -427,6 +592,35 @@ export default function App() {
     showNotice(`已将 ${count} 件待洗 / 干洗单品全部洗净归位，重新参与今日推荐`);
   };
 
+  const handleBatchSeasonalArchive = (
+    assignments: Array<{ garmentId: string; container: SeasonalContainerZone }>,
+  ) => {
+    const result = applySeasonalArchiveBatch({
+      wardrobe,
+      outfit,
+      assignments,
+    });
+    if (result.archivedCount === 0) return;
+    setWardrobe(result.wardrobe);
+    setOutfit(result.outfit);
+    const vacuumCount = assignments.filter((a) => a.container === '真空收纳袋').length;
+    const boxCount = assignments.length - vacuumCount;
+    const parts: string[] = [];
+    if (vacuumCount > 0) parts.push(`真空收纳袋 ${vacuumCount} 件`);
+    if (boxCount > 0) parts.push(`换季收纳箱 ${boxCount} 件`);
+    showNotice(`已完成换季归档共 ${result.archivedCount} 件（${parts.join('，')}），已自动移出今日推荐`);
+  };
+
+  const handleBatchSeasonalRestore = (garmentIds: string[]) => {
+    const result = applySeasonalRestoreBatch({
+      wardrobe,
+      garmentIds,
+    });
+    if (result.restoredCount === 0) return;
+    setWardrobe(result.wardrobe);
+    showNotice(`已一键唤回 ${result.restoredCount} 件当季衣物至日常收纳区，重新参与今日推荐`);
+  };
+
   const handleUpdateStorage = (garmentId: string, zone: StorageZone) => {
     setWardrobe((prev) => updateGarmentStorage(prev, garmentId, zone));
     showNotice(`已更新收纳位置：${zone}`);
@@ -587,6 +781,36 @@ export default function App() {
         section === 'fitting' ? 'lg:h-screen lg:overflow-hidden min-h-screen' : 'min-h-screen'
       }`}
     >
+      {/* Mandatory Google Maps Platform Demo Quota Notice (shown only when quota exceeded) */}
+      {gmpQuotaExceeded && (
+        <div
+          role="alert"
+          data-testid="gmp-quota-banner"
+          className="sticky top-0 z-50 px-4 py-2 bg-[#FFF8E6] border-b border-[#E5C97B] text-[#5C4308] text-xs flex items-center justify-between gap-3"
+        >
+          <p className="leading-snug">
+            Google Maps Platform demo quota reached — live weather has fallen back cleanly.{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-[#3F2C04] hover:text-[#161618]"
+            >
+              Switch to your own Google Cloud project
+            </a>
+            .
+          </p>
+          <button
+            type="button"
+            onClick={() => setGmpQuotaExceeded(false)}
+            aria-label="关闭配额提示"
+            className="p-1 text-[#5C4308] hover:text-[#161618] cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Strict 3-Zone Top Bar Contract (Desktop full 3-zone, Mobile compact 52px) */}
       <header className="sticky top-0 z-30 h-13 md:h-16 shrink-0 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-6 bg-[#FAF9F6]/95 border-b border-[#E3E0D8]">
         {/* Zone 1: Brand Wordmark */}
@@ -626,8 +850,9 @@ export default function App() {
           })}
         </nav>
 
-        {/* Zone 3: 1 Primary CTA */}
-        <div className="shrink-0">
+        {/* Zone 3: Roadshow Presenter Tools + Primary CTA */}
+        <div className="flex items-center gap-2 shrink-0">
+          <RoadshowCueDrawer onRunAct={handleRunRoadshowAct} placement="header" />
           <button
             type="button"
             onClick={() => openAddModal('manual')}
@@ -650,6 +875,14 @@ export default function App() {
           includeHuashang={includeHuashang}
           lockedGarmentId={lockedGarmentId}
           accountMode={accountMode}
+          liveWeather={liveWeather}
+          weatherLoading={weatherLoading}
+          weatherError={weatherError}
+          selectedCityId={selectedCityId}
+          careAdvisories={careAdvisories}
+          onSelectCity={handleSelectWeatherCity}
+          onLocateLiveWeather={handleLocateLiveWeather}
+          onRefreshLiveWeather={handleRefreshLiveWeather}
           onWeatherChange={setWeather}
           onOccasionChange={setOccasion}
           onToggleHuashang={setIncludeHuashang}
@@ -689,6 +922,8 @@ export default function App() {
             onGenerateTodayWithGarment={handleAwakenGarmentInToday}
             onUpdateStatus={handleUpdateStatus}
             onResetAllCleaning={handleResetAllCleaning}
+            onBatchSeasonalArchive={handleBatchSeasonalArchive}
+            onBatchSeasonalRestore={handleBatchSeasonalRestore}
             onUpdateStorage={handleUpdateStorage}
             onUpdateGarmentMeta={handleUpdateGarmentMeta}
             onDeleteGarment={handleDeleteGarment}
@@ -706,6 +941,10 @@ export default function App() {
           wearLogs={wearLogs}
           todayDate={todayDate}
           initialSubTab={outfitsSubTab}
+          profile={profile}
+          liveWeather={liveWeather}
+          careAdvisories={careAdvisories}
+          onExportNotice={showNotice}
           onWearLook={handleWearSavedLook}
           onSetLookAsToday={(look) =>
             handleAdoptForDate({
@@ -787,6 +1026,8 @@ export default function App() {
                 wornList={worn.list}
                 lightingMood={lightingMood}
                 onLightingChange={setLightingMood}
+                studioScene={studioScene}
+                onStudioSceneChange={setStudioScene}
                 onCaptureLook={handleCaptureLook}
               />
             ) : (
@@ -799,6 +1040,18 @@ export default function App() {
                 focusCategory={focusCategory}
                 lightingMood={lightingMood}
                 onLightingChange={setLightingMood}
+                studioScene={studioScene}
+                onStudioSceneChange={setStudioScene}
+                filmLook={filmLook}
+                onFilmLookChange={setFilmLook}
+                onToggleGarment={handleToggleGarment}
+                onRestoreDefaultOutfit={() => {
+                  setFocusCategory(null);
+                  setOutfit(DEFAULT_OUTFIT);
+                }}
+                onOpenL2Compare={() => setL2ModalOpen(true)}
+                studioPlateOverride={studioPlateOverride}
+                onClearStudioPlate={() => setStudioPlateOverride(null)}
                 onCaptureLook={handleCaptureLook}
                 onSwitchTo3D={() => setStageEngine('3d')}
               />
@@ -822,6 +1075,7 @@ export default function App() {
               onUpdateProfile={handleUpdateProfile}
               onOpenScanner={() => openAddModal('decompose')}
               onOpenL2Compare={() => setL2ModalOpen(true)}
+              onOpenExportStudio={() => handleOpenFittingExport('checklist-pdf')}
               onCaptureLook={handleCaptureLook}
               onAdoptForToday={() =>
                 handleAdoptForDate({
@@ -889,10 +1143,28 @@ export default function App() {
         wornList={worn.list}
         profile={profile}
         lightingMood={lightingMood}
-        captureLiveL1Snapshot={() => stageRef.current?.captureSnapshot() ?? null}
+        filmLook={filmLook}
+        onFilmLookChange={setFilmLook}
+        captureLiveL1Snapshot={() =>
+          stageRef.current?.captureSnapshot({ rawWithoutFilm: true }) ?? null
+        }
         history={l2History}
         onRecordGenerated={handleRecordL2Render}
         onSaveToLookbook={handleSaveL2PlateToLookbook}
+        onApplyTo25DMirror={(plateUrl, gradeLabel) => {
+          setStudioPlateOverride({
+            outfitKey: currentOutfitKey,
+            imageUrl: plateUrl,
+            gradeLabel,
+          });
+          setStageEngine('2.5d');
+          setSection('fitting');
+          showNotice('已将 L2 影棚成片加载至 2.5D 试衣镜，可实时调光与放大检视');
+        }}
+        onApplyRecommendedLighting={(mood) => {
+          setLightingMood(mood);
+          showNotice(`已切换至建议光影：${LIGHTING_META[mood].label}`);
+        }}
         onAdoptForToday={() =>
           handleAdoptForDate({
             date: todayDate,
@@ -907,8 +1179,18 @@ export default function App() {
         onClose={() => setL2ModalOpen(false)}
       />
 
-      {/* Unobtrusive 3-Minute Roadshow Guide + Mobile Companion SVG QR Handoff */}
-      <RoadshowCueDrawer onRunAct={handleRunRoadshowAct} />
+      {/* Fitting Room One-Click Editorial Outfit Checklist PDF & Share Poster Studio */}
+      <OutfitExportStudioModal
+        open={fittingExportOpen}
+        subject={fittingExportSubject}
+        wardrobe={wardrobe}
+        profile={profile}
+        liveWeather={liveWeather}
+        careAdvisories={careAdvisories}
+        initialTemplate={fittingExportTemplate}
+        onExported={showNotice}
+        onClose={() => setFittingExportOpen(false)}
+      />
 
       {/* Quiet Dismissible Feedback Toast */}
       {notice && (

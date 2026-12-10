@@ -68,31 +68,34 @@ export const BODY_PRESETS: Array<{
   id: string;
   label: string;
   description: string;
-  values: Pick<VirtualSelfProfile, 'heightCm' | 'shoulderCm' | 'waistCm' | 'hipCm'>;
+  values: Pick<
+    VirtualSelfProfile,
+    'heightCm' | 'shoulderCm' | 'chestCm' | 'waistCm' | 'hipCm' | 'sleeveCm'
+  >;
 }> = [
   {
     id: 'balanced',
     label: '标准 H 型',
     description: '肩臀均衡，适合利落西装与直筒廓形',
-    values: { heightCm: 170, shoulderCm: 41, waistCm: 66, hipCm: 92 },
+    values: { heightCm: 170, shoulderCm: 41, chestCm: 85, waistCm: 66, hipCm: 92, sleeveCm: 58 },
   },
   {
     id: 'slender',
     label: '纤细修长',
     description: '高挑窄肩，突出大衣与垂坠长裙纵深感',
-    values: { heightCm: 177, shoulderCm: 39, waistCm: 61, hipCm: 88 },
+    values: { heightCm: 177, shoulderCm: 39, chestCm: 81, waistCm: 61, hipCm: 88, sleeveCm: 61 },
   },
   {
     id: 'pear',
     label: '优雅梨形',
     description: '腰臀曲线鲜明，适合高腰阔腿与 A 字廓形',
-    values: { heightCm: 165, shoulderCm: 38, waistCm: 64, hipCm: 99 },
+    values: { heightCm: 165, shoulderCm: 38, chestCm: 83, waistCm: 64, hipCm: 99, sleeveCm: 56 },
   },
   {
     id: 'athletic',
     label: '宽肩挺拔',
     description: '肩线舒展有力，轻松驾驭 Oversize 夹克',
-    values: { heightCm: 181, shoulderCm: 47, waistCm: 76, hipCm: 96 },
+    values: { heightCm: 181, shoulderCm: 47, chestCm: 96, waistCm: 76, hipCm: 96, sleeveCm: 63 },
   },
 ];
 
@@ -100,8 +103,10 @@ export const DEFAULT_VIRTUAL_SELF: VirtualSelfProfile = {
   displayName: '我的虚拟分身',
   heightCm: 170,
   shoulderCm: 41,
+  chestCm: 85,
   waistCm: 66,
   hipCm: 92,
+  sleeveCm: 58,
   skinToneHex: '#E5C7B2',
   hairColorHex: '#231F20',
   hairStyle: 'sleek-bob',
@@ -634,6 +639,728 @@ export const INITIAL_WARDROBE: Garment[] = [
     washThreshold: 3,
     lastWornDate: '2026-11-19',
   },
+  {
+    id: 'burgundy-belted-coat',
+    name: '酒红双面羊绒系带大衣',
+    brand: '衣序私橱 · 冬日高定',
+    category: 'outerwear',
+    silhouette: 'coat',
+    fabric: 'wool',
+    primaryColor: '#5B1F27',
+    accentColor: '#361015',
+    season: '冬季',
+    styleNote: '浓郁勃艮第酒红配手工双面呢与同色腰带，显白提气场且轻松压住秋冬大场合',
+    imageUrl: '/src/assets/images/garment_burgundy_coat_1796841135432.jpg',
+    scannedAt: '2026-12-08',
+    sourceModule: 'yixu',
+    warmthLevel: 5,
+    waterResistant: false,
+    occasions: ['date', 'meeting', 'commute'],
+    status: 'available',
+    storageLocation: '主卧挂衣区',
+    price: 2180,
+    wearCount: 3,
+    wearsSinceWash: 1,
+    washThreshold: 8,
+    lastWornDate: '2026-12-05',
+  },
+  {
+    id: 'ivory-tweed-jacket',
+    name: '海盐白粗花呢金扣短外套',
+    brand: '衣序私橱 · 法式静奢',
+    category: 'outerwear',
+    silhouette: 'jacket',
+    fabric: 'wool',
+    primaryColor: '#EFECE4',
+    accentColor: '#6D6252',
+    season: '春秋',
+    styleNote: '立体编织海盐白粗花呢配炭金滚边与做旧哑金纽扣，拉高腰线且极具精致肌理',
+    imageUrl: '/src/assets/images/garment_ivory_tweed_1796841138951.jpg',
+    scannedAt: '2026-12-08',
+    sourceModule: 'yixu',
+    warmthLevel: 3,
+    waterResistant: false,
+    occasions: ['meeting', 'date', 'commute', 'casual'],
+    status: 'available',
+    storageLocation: '主卧挂衣区',
+    price: 1680,
+    wearCount: 4,
+    wearsSinceWash: 1,
+    washThreshold: 8,
+    lastWornDate: '2026-12-03',
+  },
+  {
+    id: 'hs-songbrocade-coat',
+    name: '绯霞宋锦织金立领短褂',
+    brand: '华裳收藏 · 东方织物',
+    category: 'outerwear',
+    silhouette: 'blazer',
+    fabric: 'silk',
+    primaryColor: '#9A3D32',
+    accentColor: '#C9A465',
+    season: '春秋',
+    styleNote: '源自华裳模块收藏：绯霞赭红宋锦织金暗花配挺括小立领与手艺盘扣，配青黛马面裙尽显东方华彩',
+    imageUrl: '/src/assets/images/garment_hs_songbrocade_1796841140872.jpg',
+    scannedAt: '2026-12-08',
+    sourceModule: 'huashang',
+    warmthLevel: 3,
+    waterResistant: false,
+    occasions: ['neo-chinese', 'date', 'meeting'],
+    status: 'available',
+    storageLocation: '华裳专柜',
+    price: 1880,
+    wearCount: 2,
+    wearsSinceWash: 0,
+    washThreshold: 6,
+    lastWornDate: '2026-12-01',
+  },
+  {
+    id: 'navy-double-trench',
+    name: '午夜海军蓝双排扣长款风衣',
+    brand: '衣序私橱 · 全天候防雨',
+    category: 'outerwear',
+    silhouette: 'coat',
+    fabric: 'cotton',
+    primaryColor: '#1E293B',
+    accentColor: '#0F172A',
+    season: '春秋',
+    styleNote: '高支防泼水华达呢配双排扣与经典肩章，比卡其更显冷静利落',
+    imageUrl: '/src/assets/images/mirror_navy_trench_1796843136611.jpg',
+    scannedAt: '2026-12-09',
+    sourceModule: 'yixu',
+    warmthLevel: 3,
+    waterResistant: true,
+    occasions: ['commute', 'meeting', 'casual'],
+    status: 'available',
+    storageLocation: '主卧挂衣区',
+    price: 1780,
+    wearCount: 5,
+    wearsSinceWash: 1,
+    washThreshold: 8,
+    lastWornDate: '2026-12-04',
+  },
+  {
+    id: 'mocha-relaxed-blazer',
+    name: '摩卡深棕松弛感羊毛西装',
+    brand: '衣序私橱 · 静奢通勤',
+    category: 'outerwear',
+    silhouette: 'blazer',
+    fabric: 'wool',
+    primaryColor: '#4A372D',
+    accentColor: '#2B1F19',
+    season: '春秋',
+    styleNote: '暖调深棕精纺羊毛配微阔肩剪裁，与同色西裤成套尽显老钱静奢质感',
+    imageUrl: '/src/assets/images/mirror_mocha_suit_1796843136874.jpg',
+    scannedAt: '2026-12-09',
+    sourceModule: 'yixu',
+    warmthLevel: 3,
+    waterResistant: false,
+    occasions: ['meeting', 'commute', 'date'],
+    status: 'available',
+    storageLocation: '主卧挂衣区',
+    price: 1560,
+    wearCount: 4,
+    wearsSinceWash: 1,
+    washThreshold: 8,
+    lastWornDate: '2026-12-02',
+  },
+  {
+    id: 'mocha-wide-trousers',
+    name: '摩卡深棕高腰垂坠阔腿西裤',
+    brand: '衣序私橱 · 静奢通勤',
+    category: 'bottom',
+    silhouette: 'wide-pants',
+    fabric: 'wool',
+    primaryColor: '#46352B',
+    accentColor: '#291D17',
+    season: '春秋',
+    styleNote: '前褶直落垂坠精纺羊毛阔腿裤，拉长下身比例且与浅色针织绝配',
+    scannedAt: '2026-12-09',
+    sourceModule: 'yixu',
+    warmthLevel: 3,
+    waterResistant: false,
+    occasions: ['meeting', 'commute', 'casual'],
+    status: 'available',
+    storageLocation: '主卧挂衣区',
+    price: 780,
+    wearCount: 5,
+    wearsSinceWash: 1,
+    washThreshold: 5,
+    lastWornDate: '2026-12-02',
+  },
+  {
+    id: 'emerald-silk-gown',
+    name: '祖母绿重磅桑蚕丝斜裁长裙',
+    brand: '衣序私橱 · 晚宴胶囊',
+    category: 'dress',
+    silhouette: 'dress',
+    fabric: 'silk',
+    primaryColor: '#1C4A3B',
+    accentColor: '#0E2920',
+    season: '四季',
+    styleNote: '30 姆米重磅桑蚕丝配流光松石绿调，单穿高级惊艳、外搭大衣亦出彩',
+    imageUrl: '/src/assets/images/mirror_emerald_gown_1796843133583.jpg',
+    scannedAt: '2026-12-09',
+    sourceModule: 'yixu',
+    warmthLevel: 2,
+    waterResistant: false,
+    occasions: ['date', 'meeting'],
+    status: 'available',
+    storageLocation: '主卧挂衣区',
+    price: 1480,
+    wearCount: 2,
+    wearsSinceWash: 0,
+    washThreshold: 2,
+    lastWornDate: '2026-11-28',
+  },
+  {
+    id: 'oat-cable-sweater',
+    name: '燕麦奶白绞花粗棒羊绒毛衣',
+    brand: '衣序私橱 · 冬日暖织',
+    category: 'top',
+    silhouette: 'knit',
+    fabric: 'knit',
+    primaryColor: '#E2D8C8',
+    accentColor: '#B8AA95',
+    season: '冬季',
+    styleNote: '立体绞花粗棒针织肌理配微宽落肩，与真丝百褶裙碰撞出刚柔对比',
+    imageUrl: '/src/assets/images/mirror_oat_cableknit_1796843135634.jpg',
+    scannedAt: '2026-12-09',
+    sourceModule: 'yixu',
+    warmthLevel: 5,
+    waterResistant: false,
+    occasions: ['casual', 'date', 'commute'],
+    status: 'available',
+    storageLocation: '折叠抽屉',
+    price: 1120,
+    wearCount: 6,
+    wearsSinceWash: 1,
+    washThreshold: 4,
+    lastWornDate: '2026-12-05',
+  },
+  {
+    id: 'hs-ink-cape',
+    name: '水墨山水暗纹织锦斗篷披风',
+    brand: '华裳收藏 · 东方织物',
+    category: 'outerwear',
+    silhouette: 'coat',
+    fabric: 'silk',
+    primaryColor: '#3E4142',
+    accentColor: '#1E2021',
+    season: '春秋',
+    styleNote: '源自华裳模块收藏：烟灰水墨山水提花配立领开袖斗篷轮廓，叠穿黑裙极具诗意雕塑感',
+    imageUrl: '/src/assets/images/mirror_hs_ink_cape_1796843155059.jpg',
+    scannedAt: '2026-12-09',
+    sourceModule: 'huashang',
+    warmthLevel: 3,
+    waterResistant: false,
+    occasions: ['neo-chinese', 'date', 'meeting'],
+    status: 'available',
+    storageLocation: '华裳专柜',
+    price: 1960,
+    wearCount: 2,
+    wearsSinceWash: 0,
+    washThreshold: 6,
+    lastWornDate: '2026-11-29',
+  },
+  {
+    id: 'hs-gold-ao',
+    name: '鎏金杏色提花立领短袄',
+    brand: '华裳收藏 · 东方织物',
+    category: 'outerwear',
+    silhouette: 'blazer',
+    fabric: 'silk',
+    primaryColor: '#D6B889',
+    accentColor: '#9E7D4A',
+    season: '春秋',
+    styleNote: '源自华裳模块收藏：香槟鎏金缠枝暗花真丝短袄配手工一字盘扣，配青黛马面裙温润典雅',
+    imageUrl: '/src/assets/images/mirror_hs_gold_aoqun_1796843139217.jpg',
+    scannedAt: '2026-12-09',
+    sourceModule: 'huashang',
+    warmthLevel: 3,
+    waterResistant: false,
+    occasions: ['neo-chinese', 'date', 'meeting'],
+    status: 'available',
+    storageLocation: '华裳专柜',
+    price: 1760,
+    wearCount: 2,
+    wearsSinceWash: 0,
+    washThreshold: 6,
+    lastWornDate: '2026-11-27',
+  },
+  {
+    id: 'cream-shearling-jacket',
+    name: '奶油白羊羔毛翻领短外套',
+    brand: '衣序私橱 · 暖冬胶囊',
+    category: 'outerwear',
+    silhouette: 'jacket',
+    fabric: 'wool',
+    primaryColor: '#F1ECE2',
+    accentColor: '#7A5438',
+    season: '冬季',
+    styleNote: '皮毛一体暖绒翻领配玳瑁纽扣，短款剪裁抬高腰线且极具冬日治愈氛围',
+    imageUrl: '/src/assets/images/mirror_cream_shearling_1796869268829.jpg',
+    scannedAt: '2026-12-09',
+    sourceModule: 'yixu',
+    warmthLevel: 5,
+    waterResistant: false,
+    occasions: ['casual', 'date', 'commute'],
+    status: 'available',
+    storageLocation: '主卧挂衣区',
+    price: 2680,
+    wearCount: 3,
+    wearsSinceWash: 0,
+    washThreshold: 10,
+    lastWornDate: '2026-12-06',
+  },
+  {
+    id: 'olive-belted-safari',
+    name: '橄榄绿束腰工装猎装夹克',
+    brand: '衣序私橱 · 都市机能',
+    category: 'outerwear',
+    silhouette: 'jacket',
+    fabric: 'cotton',
+    primaryColor: '#676B53',
+    accentColor: '#414533',
+    season: '春秋',
+    styleNote: '立体风琴袋配同色系腰带，勾勒利落沙漏腰线，通勤与周末切换自如',
+    imageUrl: '/src/assets/images/mirror_olive_safari_1796869269330.jpg',
+    scannedAt: '2026-12-09',
+    sourceModule: 'yixu',
+    warmthLevel: 3,
+    waterResistant: true,
+    occasions: ['commute', 'casual'],
+    status: 'available',
+    storageLocation: '主卧挂衣区',
+    price: 1320,
+    wearCount: 5,
+    wearsSinceWash: 1,
+    washThreshold: 6,
+    lastWornDate: '2026-12-03',
+  },
+  {
+    id: 'cocoa-merino-polo',
+    name: '可可棕精纺美利奴针织 Polo',
+    brand: '衣序私橱 · 复古针织',
+    category: 'top',
+    silhouette: 'knit',
+    fabric: 'knit',
+    primaryColor: '#563F34',
+    accentColor: '#36261E',
+    season: '春秋',
+    styleNote: '细针精纺翻领贴身不臃肿，与焦糖真丝伞裙呈现浓郁美拉德暖调层次',
+    imageUrl: '/src/assets/images/mirror_cocoa_pleated_1796869269430.jpg',
+    scannedAt: '2026-12-09',
+    sourceModule: 'yixu',
+    warmthLevel: 3,
+    waterResistant: false,
+    occasions: ['commute', 'date', 'casual'],
+    status: 'available',
+    storageLocation: '折叠抽屉',
+    price: 760,
+    wearCount: 6,
+    wearsSinceWash: 1,
+    washThreshold: 3,
+    lastWornDate: '2026-12-04',
+  },
+  {
+    id: 'caramel-satin-midi',
+    name: '焦糖琥珀重磅斜裁真丝伞裙',
+    brand: '衣序私橱 · 流光裙装',
+    category: 'bottom',
+    silhouette: 'skirt',
+    fabric: 'silk',
+    primaryColor: '#A5652E',
+    accentColor: '#73421B',
+    season: '四季',
+    styleNote: '45° 斜裁重磅缎面自带液态光泽，走动间波光流动，配深棕针织尤为显贵',
+    imageUrl: '/src/assets/images/mirror_cocoa_pleated_1796869269430.jpg',
+    scannedAt: '2026-12-09',
+    sourceModule: 'yixu',
+    warmthLevel: 2,
+    waterResistant: false,
+    occasions: ['date', 'commute', 'meeting'],
+    status: 'available',
+    storageLocation: '主卧挂衣区',
+    price: 980,
+    wearCount: 4,
+    wearsSinceWash: 1,
+    washThreshold: 4,
+    lastWornDate: '2026-12-04',
+  },
+  {
+    id: 'ivory-linen-blazer',
+    name: '象牙比利时亚麻双排扣西装',
+    brand: '衣序私橱 · 轻盈春夏',
+    category: 'outerwear',
+    silhouette: 'blazer',
+    fabric: 'cotton',
+    primaryColor: '#EFECE2',
+    accentColor: '#725B42',
+    season: '夏季',
+    styleNote: '透气天然亚麻竹节肌理配牛角双排扣，高温季空调房与度假通勤清凉体面',
+    imageUrl: '/src/assets/images/mirror_linen_summer_1796869270328.jpg',
+    scannedAt: '2026-12-09',
+    sourceModule: 'yixu',
+    warmthLevel: 2,
+    waterResistant: false,
+    occasions: ['commute', 'meeting', 'casual'],
+    status: 'available',
+    storageLocation: '主卧挂衣区',
+    price: 1380,
+    wearCount: 7,
+    wearsSinceWash: 1,
+    washThreshold: 6,
+    lastWornDate: '2026-11-18',
+  },
+  {
+    id: 'linen-wide-trousers',
+    name: '象牙亚麻垂坠阔腿西裤',
+    brand: '衣序私橱 · 轻盈春夏',
+    category: 'bottom',
+    silhouette: 'wide-pants',
+    fabric: 'cotton',
+    primaryColor: '#EDEADF',
+    accentColor: '#CFC8B6',
+    season: '夏季',
+    styleNote: '高腰直筒微阔腿天然亚麻长裤，上身轻盈不贴肤，与象牙亚麻西装成套极简高级',
+    scannedAt: '2026-12-09',
+    sourceModule: 'yixu',
+    warmthLevel: 1,
+    waterResistant: false,
+    occasions: ['commute', 'casual', 'date'],
+    status: 'available',
+    storageLocation: '主卧挂衣区',
+    price: 680,
+    wearCount: 8,
+    wearsSinceWash: 1,
+    washThreshold: 4,
+    lastWornDate: '2026-11-18',
+  },
+  {
+    id: 'crimson-rib-dress',
+    name: '绯酒红罗纹收腰针织长裙',
+    brand: '衣序私橱 · 雕塑针织',
+    category: 'dress',
+    silhouette: 'dress',
+    fabric: 'knit',
+    primaryColor: '#591B24',
+    accentColor: '#360F15',
+    season: '冬季',
+    styleNote: '立体细罗纹半高领配合体收腰与微摆裙脚，单穿或叠穿驼色大衣皆具建筑美感',
+    imageUrl: '/src/assets/images/mirror_crimson_knitdress_1796869272012.jpg',
+    scannedAt: '2026-12-09',
+    sourceModule: 'yixu',
+    warmthLevel: 4,
+    waterResistant: false,
+    occasions: ['date', 'commute', 'meeting'],
+    status: 'available',
+    storageLocation: '折叠抽屉',
+    price: 1180,
+    wearCount: 3,
+    wearsSinceWash: 1,
+    washThreshold: 3,
+    lastWornDate: '2026-12-05',
+  },
+  {
+    id: 'hs-celadon-jacket',
+    name: '天青竹影宋韵提花立领短褂',
+    brand: '华裳收藏 · 东方织物',
+    category: 'outerwear',
+    silhouette: 'jacket',
+    fabric: 'silk',
+    primaryColor: '#A5B4A4',
+    accentColor: '#6F806E',
+    season: '春秋',
+    styleNote: '源自华裳模块收藏：雨过天青暗纹墨竹真丝配珍珠斜襟盘扣，清雅温润如宋瓷',
+    imageUrl: '/src/assets/images/mirror_hs_celadon_jacket_1796869273408.jpg',
+    scannedAt: '2026-12-09',
+    sourceModule: 'huashang',
+    warmthLevel: 2,
+    waterResistant: false,
+    occasions: ['neo-chinese', 'date', 'commute'],
+    status: 'available',
+    storageLocation: '华裳专柜',
+    price: 1520,
+    wearCount: 3,
+    wearsSinceWash: 0,
+    washThreshold: 5,
+    lastWornDate: '2026-11-30',
+  },
+  {
+    id: 'caramel-suede-loafers',
+    name: '焦糖植鞣麂皮软底乐福鞋',
+    brand: '衣序私橱 · 轻复古鞋履',
+    category: 'shoes',
+    silhouette: 'loafers',
+    fabric: 'leather',
+    primaryColor: '#9A6334',
+    accentColor: '#69401E',
+    season: '春秋',
+    styleNote: '暖调焦糖绒面小牛皮配轻盈手工车线鞋底，点亮丹宁与燕麦色系秋冬穿搭',
+    scannedAt: '2026-12-09',
+    sourceModule: 'yixu',
+    warmthLevel: 2,
+    waterResistant: false,
+    occasions: ['commute', 'casual', 'date'],
+    status: 'available',
+    storageLocation: '玄关鞋柜',
+    price: 1240,
+    wearCount: 9,
+    wearsSinceWash: 2,
+    washThreshold: 14,
+    lastWornDate: '2026-12-06',
+  },
+  // === 41–50: Oriental Heritage & Modern Haute Couture Collection ===
+  {
+    id: 'hs-xiangyunsha-coat',
+    name: '乌金香云纱立领长衫大衣',
+    brand: '华裳高定 · 非遗染织',
+    category: 'outerwear',
+    silhouette: 'coat',
+    fabric: 'silk',
+    primaryColor: '#362D27',
+    accentColor: '#1E1814',
+    season: '春秋',
+    styleNote: '源自华裳高定收藏：天然薯莨河泥染制乌金香云纱，呈现哑光青铜金属微光，手工立领一字盘扣大气挺括',
+    imageUrl: '/src/assets/images/mirror_hs_xiangyunsha_coat_1796869908243.jpg',
+    scannedAt: '2026-12-09',
+    sourceModule: 'huashang',
+    warmthLevel: 3,
+    waterResistant: true,
+    occasions: ['neo-chinese', 'meeting', 'commute'],
+    status: 'available',
+    storageLocation: '华裳专柜',
+    price: 3280,
+    wearCount: 2,
+    wearsSinceWash: 0,
+    washThreshold: 8,
+    lastWornDate: '2026-12-03',
+  },
+  {
+    id: 'obsidian-crepe-trousers',
+    name: '曜石黑重绉精纺阔腿西裤',
+    brand: '衣序高定 · 建筑剪裁',
+    category: 'bottom',
+    silhouette: 'wide-pants',
+    fabric: 'wool',
+    primaryColor: '#1A1B1E',
+    accentColor: '#0E0F12',
+    season: '四季',
+    styleNote: '高捻重绉精纺羊毛垂坠如流水，隐形腰头配利落烫迹线，轻松承托香云纱与高定西装',
+    imageUrl: '/src/assets/images/mirror_hs_xiangyunsha_coat_1796869908243.jpg',
+    scannedAt: '2026-12-09',
+    sourceModule: 'yixu',
+    warmthLevel: 3,
+    waterResistant: false,
+    occasions: ['meeting', 'commute', 'date'],
+    status: 'available',
+    storageLocation: '主卧挂衣区',
+    price: 1180,
+    wearCount: 8,
+    wearsSinceWash: 1,
+    washThreshold: 6,
+    lastWornDate: '2026-12-05',
+  },
+  {
+    id: 'hs-lotus-beizi',
+    name: '藕荷玉兰苏绣真丝长褙子',
+    brand: '华裳高定 · 宋韵刺绣',
+    category: 'outerwear',
+    silhouette: 'coat',
+    fabric: 'silk',
+    primaryColor: '#C9B5B3',
+    accentColor: '#9C827F',
+    season: '春秋',
+    styleNote: '源自华裳高定收藏：低饱和烟粉藕荷重磅桑蚕丝，门襟与袖口饰同色系苏绣玉兰暗纹，清雅飘逸',
+    imageUrl: '/src/assets/images/mirror_hs_lotus_beizi_1796869910871.jpg',
+    scannedAt: '2026-12-09',
+    sourceModule: 'huashang',
+    warmthLevel: 2,
+    waterResistant: false,
+    occasions: ['neo-chinese', 'date', 'casual'],
+    status: 'available',
+    storageLocation: '华裳专柜',
+    price: 2480,
+    wearCount: 2,
+    wearsSinceWash: 0,
+    washThreshold: 6,
+    lastWornDate: '2026-11-26',
+  },
+  {
+    id: 'ivory-silk-camisole',
+    name: '月白重磅桑蚕丝方领内搭',
+    brand: '衣序高定 · 真丝基底',
+    category: 'top',
+    silhouette: 'shirt',
+    fabric: 'silk',
+    primaryColor: '#F4F0E8',
+    accentColor: '#DDD4C4',
+    season: '四季',
+    styleNote: '30 姆米双面素绉缎极简方领，既可作为宋制长褙子与西装的洁净内搭，亦可单穿显锁骨线条',
+    imageUrl: '/src/assets/images/mirror_hs_lotus_beizi_1796869910871.jpg',
+    scannedAt: '2026-12-09',
+    sourceModule: 'yixu',
+    warmthLevel: 1,
+    waterResistant: false,
+    occasions: ['commute', 'date', 'neo-chinese'],
+    status: 'available',
+    storageLocation: '折叠抽屉',
+    price: 690,
+    wearCount: 7,
+    wearsSinceWash: 1,
+    washThreshold: 2,
+    lastWornDate: '2026-12-02',
+  },
+  {
+    id: 'hs-indigo-qizhuang',
+    name: '青花靛蓝织金祥云旗装长裙',
+    brand: '华裳高定 · 宋锦礼服',
+    category: 'dress',
+    silhouette: 'dress',
+    fabric: 'silk',
+    primaryColor: '#243854',
+    accentColor: '#9C8356',
+    season: '春秋',
+    styleNote: '源自华裳高定收藏：古法青花靛蓝织金云纹宋锦配丝绒滚边与手工琵琶扣，晚宴看展尽显东方雕塑气韵',
+    imageUrl: '/src/assets/images/mirror_hs_indigo_qizhuang_1796869910694.jpg',
+    scannedAt: '2026-12-09',
+    sourceModule: 'huashang',
+    warmthLevel: 3,
+    waterResistant: false,
+    occasions: ['neo-chinese', 'date', 'meeting'],
+    status: 'available',
+    storageLocation: '华裳专柜',
+    price: 2980,
+    wearCount: 1,
+    wearsSinceWash: 0,
+    washThreshold: 4,
+    lastWornDate: '2026-11-24',
+  },
+  {
+    id: 'dove-cashmere-cape',
+    name: '鸽灰双面羊绒建筑斗篷大衣',
+    brand: '衣序高定 · 巴黎廓形',
+    category: 'outerwear',
+    silhouette: 'coat',
+    fabric: 'wool',
+    primaryColor: '#9A9893',
+    accentColor: '#6F6D68',
+    season: '冬季',
+    styleNote: '100% 阿尔巴斯双面手工缝制羊绒，围巾领自然垂坠成雕塑披肩廓形，高定冬日辨识度极高',
+    imageUrl: '/src/assets/images/mirror_couture_cape_coat_1796869911982.jpg',
+    scannedAt: '2026-12-09',
+    sourceModule: 'yixu',
+    warmthLevel: 5,
+    waterResistant: false,
+    occasions: ['meeting', 'date', 'commute'],
+    status: 'available',
+    storageLocation: '主卧挂衣区',
+    price: 3860,
+    wearCount: 3,
+    wearsSinceWash: 0,
+    washThreshold: 10,
+    lastWornDate: '2026-12-06',
+  },
+  {
+    id: 'obsidian-patent-boots',
+    name: '烟墨漆皮建筑方头高定短靴',
+    brand: '衣序高定 · 晚装鞋履',
+    category: 'shoes',
+    silhouette: 'boots',
+    fabric: 'leather',
+    primaryColor: '#18181B',
+    accentColor: '#45454B',
+    season: '冬季',
+    styleNote: '镜面小牛漆皮配建筑感几何方头与 4.5cm 梯形跟，为阔腿西裤与高定丝绒西装注入锋利光感',
+    scannedAt: '2026-12-09',
+    sourceModule: 'yixu',
+    warmthLevel: 4,
+    waterResistant: true,
+    occasions: ['meeting', 'date', 'commute'],
+    status: 'available',
+    storageLocation: '玄关鞋柜',
+    price: 1890,
+    wearCount: 5,
+    wearsSinceWash: 1,
+    washThreshold: 15,
+    lastWornDate: '2026-12-06',
+  },
+  {
+    id: 'plum-velvet-blazer',
+    name: '午夜墨紫天鹅绒收腰高定西装',
+    brand: '衣序高定 · 沙龙礼服',
+    category: 'outerwear',
+    silhouette: 'blazer',
+    fabric: 'silk',
+    primaryColor: '#382334',
+    accentColor: '#21131E',
+    season: '冬季',
+    styleNote: '桑蚕丝混纺深绒天鹅绒配真丝缎面枪驳领与沙漏收腰剪裁，暗光下流转浓郁酒紫丝光',
+    imageUrl: '/src/assets/images/mirror_couture_velvet_blazer_1796869913255.jpg',
+    scannedAt: '2026-12-09',
+    sourceModule: 'yixu',
+    warmthLevel: 4,
+    waterResistant: false,
+    occasions: ['date', 'meeting'],
+    status: 'available',
+    storageLocation: '主卧挂衣区',
+    price: 2760,
+    wearCount: 2,
+    wearsSinceWash: 0,
+    washThreshold: 8,
+    lastWornDate: '2026-12-01',
+  },
+  {
+    id: 'hs-jade-pankou-top',
+    name: '墨玉真丝立领斜襟长袖衫',
+    brand: '华裳高定 · 东方丝绸',
+    category: 'top',
+    silhouette: 'shirt',
+    fabric: 'silk',
+    primaryColor: '#273A36',
+    accentColor: '#162421',
+    season: '春秋',
+    styleNote: '源自华裳高定收藏：幽邃墨玉重磅真丝缎配斜襟手工盘扣，单穿冷艳温润，配朱砂马面裙撞色绝美',
+    imageUrl: '/src/assets/images/mirror_hs_cloud_skirt_1796869913556.jpg',
+    scannedAt: '2026-12-09',
+    sourceModule: 'huashang',
+    warmthLevel: 2,
+    waterResistant: false,
+    occasions: ['neo-chinese', 'date', 'commute'],
+    status: 'available',
+    storageLocation: '华裳专柜',
+    price: 1180,
+    wearCount: 4,
+    wearsSinceWash: 1,
+    washThreshold: 3,
+    lastWornDate: '2026-12-04',
+  },
+  {
+    id: 'hs-cinnabar-mamian',
+    name: '朱砂织金祥云重工马面裙',
+    brand: '华裳高定 · 宫廷织锦',
+    category: 'bottom',
+    silhouette: 'skirt',
+    fabric: 'silk',
+    primaryColor: '#8D2E2A',
+    accentColor: '#C5A059',
+    season: '四季',
+    styleNote: '源自华裳高定收藏：正宫朱砂红真丝提花织金龙云襕纹，褶裥笔挺如折扇，节庆盛典与现代混搭皆惊艳',
+    imageUrl: '/src/assets/images/mirror_hs_cloud_skirt_1796869913556.jpg',
+    scannedAt: '2026-12-09',
+    sourceModule: 'huashang',
+    warmthLevel: 3,
+    waterResistant: false,
+    occasions: ['neo-chinese', 'date', 'meeting'],
+    status: 'available',
+    storageLocation: '华裳专柜',
+    price: 2180,
+    wearCount: 2,
+    wearsSinceWash: 0,
+    washThreshold: 6,
+    lastWornDate: '2026-12-04',
+  },
 ];
 
 /** 6-item starter trial capsule for new-account cold-start users */
@@ -739,9 +1466,7 @@ export function applyFittingRoomGarmentClick(
 
   if (garment.category === 'top' && next.topId === garment.id && next.outerwearId) {
     const isHeroTop = STANDALONE_HERO_TOPS.has(garment.id);
-    const isBlouseUnderLongCoat =
-      garment.id === 'champagne-silk-blouse' && LONG_COVERING_OUTERWEAR.has(next.outerwearId);
-    if (isHeroTop || isBlouseUnderLongCoat) {
+    if (isHeroTop && LONG_COVERING_OUTERWEAR.has(next.outerwearId)) {
       next.outerwearId = null;
       autoUncoveredOuterwear = true;
     }
@@ -793,12 +1518,24 @@ export function clampNumber(value: number, min: number, max: number): number {
 export function sanitizeVirtualSelfProfile(
   profile: Partial<VirtualSelfProfile>,
 ): VirtualSelfProfile {
+  const heightCm = Math.round(clampNumber(profile.heightCm ?? 170, 152, 192));
+  const shoulderCm = Math.round(clampNumber(profile.shoulderCm ?? 41, 35, 52));
+  const waistCm = Math.round(clampNumber(profile.waistCm ?? 66, 56, 94));
+  const hipCm = Math.round(clampNumber(profile.hipCm ?? 92, 82, 116));
+  // Backward-compatible anatomical fallbacks for saved profiles created before chestCm / sleeveCm existed
+  const inferredChest = clampNumber(waistCm + 19 + (shoulderCm - 41) * 1.15, 74, 118);
+  const inferredSleeve = clampNumber(heightCm * 0.341, 50, 68);
+  const chestCm = Math.round(clampNumber(profile.chestCm ?? inferredChest, 74, 118));
+  const sleeveCm = Math.round(clampNumber(profile.sleeveCm ?? inferredSleeve, 50, 68));
+
   return {
     displayName: (profile.displayName || DEFAULT_VIRTUAL_SELF.displayName).trim().slice(0, 24),
-    heightCm: Math.round(clampNumber(profile.heightCm ?? 170, 152, 192)),
-    shoulderCm: Math.round(clampNumber(profile.shoulderCm ?? 41, 35, 52)),
-    waistCm: Math.round(clampNumber(profile.waistCm ?? 66, 56, 94)),
-    hipCm: Math.round(clampNumber(profile.hipCm ?? 92, 82, 116)),
+    heightCm,
+    shoulderCm,
+    chestCm,
+    waistCm,
+    hipCm,
+    sleeveCm,
     skinToneHex: /^#[0-9a-fA-F]{6}$/.test(profile.skinToneHex ?? '')
       ? (profile.skinToneHex as string)
       : DEFAULT_VIRTUAL_SELF.skinToneHex,
@@ -811,21 +1548,30 @@ export function sanitizeVirtualSelfProfile(
 }
 
 /**
- * Maps real anthropometric measurements (cm) into stable 3D avatar rig scales
+ * Maps real anthropometric measurements (cm) into stable 2.5D/3D avatar rig scales
  * so proportions deform anatomically without breaking garment fit.
  */
 export function computeBodyRigScales(
-  profile: Pick<VirtualSelfProfile, 'heightCm' | 'shoulderCm' | 'waistCm' | 'hipCm'>,
+  profile: Pick<VirtualSelfProfile, 'heightCm' | 'shoulderCm' | 'waistCm' | 'hipCm'> &
+    Partial<Pick<VirtualSelfProfile, 'chestCm' | 'sleeveCm'>>,
 ): BodyRigScales {
   const heightCm = clampNumber(profile.heightCm, 152, 192);
   const shoulderCm = clampNumber(profile.shoulderCm, 35, 52);
   const waistCm = clampNumber(profile.waistCm, 56, 94);
   const hipCm = clampNumber(profile.hipCm, 82, 116);
+  const chestCm = clampNumber(
+    profile.chestCm ?? waistCm + 19 + (shoulderCm - 41) * 1.15,
+    74,
+    118,
+  );
+  const sleeveCm = clampNumber(profile.sleeveCm ?? heightCm * 0.341, 50, 68);
 
   const heightScale = heightCm / 170;
   const shoulderScale = clampNumber(shoulderCm / 41, 0.84, 1.24);
+  const chestScale = clampNumber(chestCm / 85, 0.85, 1.28);
   const waistScale = clampNumber(waistCm / 66, 0.84, 1.32);
   const hipScale = clampNumber(hipCm / 92, 0.87, 1.24);
+  const sleeveScale = clampNumber(sleeveCm / 58, 0.86, 1.18);
 
   // Taller heights subtly elongate legs more than torso for authentic human ratios
   const legHeightScale = 1 + (heightScale - 1) * 1.18;
@@ -834,8 +1580,10 @@ export function computeBodyRigScales(
   return {
     heightScale: Number(heightScale.toFixed(4)),
     shoulderScale: Number(shoulderScale.toFixed(4)),
+    chestScale: Number(chestScale.toFixed(4)),
     waistScale: Number(waistScale.toFixed(4)),
     hipScale: Number(hipScale.toFixed(4)),
+    sleeveScale: Number(sleeveScale.toFixed(4)),
     torsoHeightScale: Number(torsoHeightScale.toFixed(4)),
     legHeightScale: Number(legHeightScale.toFixed(4)),
   };
@@ -941,13 +1689,44 @@ export function analyzeOutfitHarmony(worn: Garment[]): {
   };
 }
 
+export interface TurntableAngleSpec {
+  /** True studio capture angle in degrees */
+  deg: number;
+  /** Compact control bar button label */
+  shortLabel: string;
+  /** Descriptive HUD angle label */
+  label: string;
+  /** Canonical yaw coordinate in [-1, 1] for this frame */
+  yaw: number;
+}
+
+export const LEGACY_ARC_ANGLES: TurntableAngleSpec[] = [
+  { deg: -45, shortLabel: '左侧 -45°', label: '左侧廓形', yaw: -1 },
+  { deg: -22, shortLabel: '-22°', label: '微左转身', yaw: -0.5 },
+  { deg: 0, shortLabel: '正面', label: '正面', yaw: 0 },
+  { deg: 32, shortLabel: '+32°', label: '右侧廓形', yaw: 0.5 },
+  { deg: 60, shortLabel: '后侧 +60°', label: '后侧版型', yaw: 1 },
+];
+
+export const FULL_360_LOOP_ANGLES: TurntableAngleSpec[] = [
+  { deg: -135, shortLabel: '左后', label: '左后背型', yaw: -0.8 },
+  { deg: -45, shortLabel: '左侧', label: '左侧廓形', yaw: -0.4 },
+  { deg: 0, shortLabel: '正面', label: '正面', yaw: 0 },
+  { deg: 45, shortLabel: '右侧', label: '右侧廓形', yaw: 0.4 },
+  { deg: 135, shortLabel: '右后', label: '右后背型', yaw: 0.8 },
+];
+
 export interface MirrorLookAsset {
   id: string;
   imageUrl: string;
   leftImageUrl?: string;
   rightImageUrl?: string;
-  /** Dense ordered 5-angle studio turntable portraits: [-45°, -22°, 0°, +32°, +60°] */
+  /** Ordered studio turntable portraits matching turntableAngles */
   turntableUrls?: string[];
+  /** True per-frame capture angles and Chinese labels for this asset */
+  turntableAngles?: TurntableAngleSpec[];
+  /** True when the 5-angle capture includes rear views and supports continuous 360° wrap-around */
+  is360Loop?: boolean;
   label: string;
   outerwearId: string | null;
   topId: string | null;
@@ -976,6 +1755,8 @@ export const MIRROR_LOOK_ASSETS: MirrorLookAsset[] = [
       '/src/assets/images/mirror_camel_denim_turn_r_1796699284333.jpg',
       '/src/assets/images/mirror_camel_denim_back_right_1796696368703.jpg',
     ],
+    turntableAngles: LEGACY_ARC_ANGLES,
+    is360Loop: false,
     label: '暖驼大衣 · 象牙针织 · 原牛丹宁',
     outerwearId: 'camel-wool-coat',
     topId: 'ivory-merino-knit',
@@ -1000,6 +1781,8 @@ export const MIRROR_LOOK_ASSETS: MirrorLookAsset[] = [
       '/src/assets/images/mirror_blazer_skirt_r35_ok_1796699353857.jpg',
       '/src/assets/images/mirror_blazer_skirt_right_1796696296042.jpg',
     ],
+    turntableAngles: LEGACY_ARC_ANGLES,
+    is360Loop: false,
     label: '炭灰建筑西装 · 鼠尾草百褶裙',
     outerwearId: 'charcoal-arch-blazer',
     topId: 'ivory-merino-knit',
@@ -1037,6 +1820,8 @@ export const MIRROR_LOOK_ASSETS: MirrorLookAsset[] = [
       '/src/assets/images/mirror_camel_dress_r35_ok_1796699354524.jpg',
       '/src/assets/images/mirror_camel_dress_back_right_1796696903416.jpg',
     ],
+    turntableAngles: LEGACY_ARC_ANGLES,
+    is360Loop: false,
     label: '暖驼大衣 · 曜石黑极简长裙',
     outerwearId: 'camel-wool-coat',
     topId: null,
@@ -1074,6 +1859,8 @@ export const MIRROR_LOOK_ASSETS: MirrorLookAsset[] = [
       '/src/assets/images/mirror_blazer_denim_r35_ok_1796699351639.jpg',
       '/src/assets/images/mirror_blazer_denim_back_right_1796696908460.jpg',
     ],
+    turntableAngles: LEGACY_ARC_ANGLES,
+    is360Loop: false,
     label: '炭灰西装 · 云白衬衫 · 原牛丹宁',
     outerwearId: 'charcoal-arch-blazer',
     topId: 'crisp-poplin-shirt',
@@ -1098,6 +1885,8 @@ export const MIRROR_LOOK_ASSETS: MirrorLookAsset[] = [
       '/src/assets/images/mirror_huashang_right_1796718059190.jpg',
       '/src/assets/images/mirror_blazer_mamian_back_1796828578435.jpg',
     ],
+    turntableAngles: FULL_360_LOOP_ANGLES,
+    is360Loop: true,
     label: '炭灰西装 · 象牙针织 · 华裳青黛马面裙',
     outerwearId: 'charcoal-arch-blazer',
     topId: 'ivory-merino-knit',
@@ -1122,6 +1911,8 @@ export const MIRROR_LOOK_ASSETS: MirrorLookAsset[] = [
       '/src/assets/images/mirror_sage_trench_right_1796827703348.jpg',
       '/src/assets/images/mirror_sage_trench_back_1796828576854.jpg',
     ],
+    turntableAngles: FULL_360_LOOP_ANGLES,
+    is360Loop: true,
     label: '烟灰防泼水风衣 · 象牙高领 · 原牛丹宁',
     outerwearId: 'sage-storm-trench',
     topId: 'ivory-merino-knit',
@@ -1146,6 +1937,8 @@ export const MIRROR_LOOK_ASSETS: MirrorLookAsset[] = [
       '/src/assets/images/mirror_jacket_trousers_right_1796827696629.jpg',
       '/src/assets/images/mirror_jacket_trousers_back_1796828574307.jpg',
     ],
+    turntableAngles: FULL_360_LOOP_ANGLES,
+    is360Loop: true,
     label: '深咖短款皮衣 · 象牙高领 · 燕麦西装长裤',
     outerwearId: 'slate-cropped-jacket',
     topId: 'ivory-merino-knit',
@@ -1184,6 +1977,8 @@ export const MIRROR_LOOK_ASSETS: MirrorLookAsset[] = [
       '/src/assets/images/mirror_velvet_vest_right_1796743518805.jpg',
       '/src/assets/images/mirror_velvet_vest_back_1796828594512.jpg',
     ],
+    turntableAngles: FULL_360_LOOP_ANGLES,
+    is360Loop: true,
     label: '华裳黛绿丝绒马甲 · 香槟真丝 · 燕麦西裤',
     outerwearId: 'hs-velvet-vest',
     topId: 'champagne-silk-blouse',
@@ -1223,6 +2018,8 @@ export const MIRROR_LOOK_ASSETS: MirrorLookAsset[] = [
       '/src/assets/images/mirror_hs_qipao_right_1796743525393.jpg',
       '/src/assets/images/mirror_hs_qipao_back_1796828579368.jpg',
     ],
+    turntableAngles: FULL_360_LOOP_ANGLES,
+    is360Loop: true,
     label: '华裳墨竹提花改良旗袍长裙',
     outerwearId: null,
     topId: null,
@@ -1272,6 +2069,8 @@ export const MIRROR_LOOK_ASSETS: MirrorLookAsset[] = [
       '/src/assets/images/mirror_camel_skirt_right_1796827699618.jpg',
       '/src/assets/images/mirror_camel_skirt_back_1796828576493.jpg',
     ],
+    turntableAngles: FULL_360_LOOP_ANGLES,
+    is360Loop: true,
     label: '暖驼大衣 · 象牙针织 · 鼠尾草真丝百褶裙',
     outerwearId: 'camel-wool-coat',
     topId: 'ivory-merino-knit',
@@ -1299,21 +2098,331 @@ export const MIRROR_LOOK_ASSETS: MirrorLookAsset[] = [
       bottom: '#263B59',
     },
   },
+  {
+    id: 'burgundy-trousers',
+    imageUrl: '/src/assets/images/mirror_burgundy_coat_1796841137375.jpg',
+    label: '酒红羊绒大衣 · 象牙针织 · 燕麦西裤',
+    outerwearId: 'burgundy-belted-coat',
+    topId: 'ivory-merino-knit',
+    bottomId: 'oat-tailored-trousers',
+    dressId: null,
+    shoesId: 'espresso-ankle-boots',
+    sourceColors: {
+      outerwear: '#5B1F27',
+      top: '#EAE4D8',
+      bottom: '#BDB7AC',
+    },
+  },
+  {
+    id: 'tweed-denim',
+    imageUrl: '/src/assets/images/mirror_ivory_tweed_1796841138072.jpg',
+    label: '海盐白粗花呢短外套 · 象牙针织 · 原牛丹宁',
+    outerwearId: 'ivory-tweed-jacket',
+    topId: 'ivory-merino-knit',
+    bottomId: 'indigo-wide-denim',
+    dressId: null,
+    shoesId: 'obsidian-penny-loafers',
+    sourceColors: {
+      outerwear: '#EFECE4',
+      top: '#EFEAE0',
+      bottom: '#212D44',
+    },
+  },
+  {
+    id: 'hs-songbrocade-mamian',
+    imageUrl: '/src/assets/images/mirror_hs_songbrocade_1796841140355.jpg',
+    label: '华裳绯霞宋锦立领短褂 · 青黛织金马面裙',
+    outerwearId: 'hs-songbrocade-coat',
+    topId: 'hs-pankou-top',
+    bottomId: 'hs-mamian-skirt',
+    dressId: null,
+    shoesId: 'obsidian-penny-loafers',
+    sourceColors: {
+      outerwear: '#9A3D32',
+      bottom: '#2E4052',
+    },
+  },
+  {
+    id: 'navy-trench-trousers',
+    imageUrl: '/src/assets/images/mirror_navy_trench_1796843136611.jpg',
+    label: '午夜海军蓝风衣 · 云白衬衫 · 燕麦西裤',
+    outerwearId: 'navy-double-trench',
+    topId: 'crisp-poplin-shirt',
+    bottomId: 'oat-tailored-trousers',
+    dressId: null,
+    shoesId: 'obsidian-penny-loafers',
+    sourceColors: {
+      outerwear: '#1E293B',
+      top: '#F5F5F3',
+      bottom: '#B8B2A6',
+    },
+  },
+  {
+    id: 'mocha-suit-set',
+    imageUrl: '/src/assets/images/mirror_mocha_suit_1796843136874.jpg',
+    label: '摩卡羊毛西装 · 香槟真丝 · 摩卡阔腿裤',
+    outerwearId: 'mocha-relaxed-blazer',
+    topId: 'champagne-silk-blouse',
+    bottomId: 'mocha-wide-trousers',
+    dressId: null,
+    shoesId: 'espresso-ankle-boots',
+    sourceColors: {
+      outerwear: '#4A372D',
+      top: '#EBE2D2',
+      bottom: '#46352B',
+    },
+  },
+  {
+    id: 'emerald-silk-look',
+    imageUrl: '/src/assets/images/mirror_emerald_gown_1796843133583.jpg',
+    label: '祖母绿重磅桑蚕丝斜裁长裙',
+    outerwearId: null,
+    topId: null,
+    bottomId: null,
+    dressId: 'emerald-silk-gown',
+    shoesId: 'obsidian-penny-loafers',
+    sourceColors: {
+      dress: '#1C4A3B',
+    },
+  },
+  {
+    id: 'oat-cable-skirt',
+    imageUrl: '/src/assets/images/mirror_oat_cableknit_1796843135634.jpg',
+    label: '燕麦绞花羊绒毛衣 · 鼠尾草真丝百褶裙',
+    outerwearId: null,
+    topId: 'oat-cable-sweater',
+    bottomId: 'sage-pleated-skirt',
+    dressId: null,
+    shoesId: 'espresso-ankle-boots',
+    sourceColors: {
+      top: '#E2D8C8',
+      bottom: '#8A927E',
+    },
+  },
+  {
+    id: 'hs-ink-cape-dress',
+    imageUrl: '/src/assets/images/mirror_hs_ink_cape_1796843155059.jpg',
+    label: '华裳水墨山水斗篷披风 · 曜石黑长裙',
+    outerwearId: 'hs-ink-cape',
+    topId: null,
+    bottomId: null,
+    dressId: 'obsidian-column-dress',
+    shoesId: 'obsidian-penny-loafers',
+    sourceColors: {
+      outerwear: '#3E4142',
+      dress: '#1B1C1F',
+    },
+  },
+  {
+    id: 'hs-gold-aoqun-look',
+    imageUrl: '/src/assets/images/mirror_hs_gold_aoqun_1796843139217.jpg',
+    label: '华裳鎏金杏色提花短袄 · 青黛织金马面裙',
+    outerwearId: 'hs-gold-ao',
+    topId: 'hs-pankou-top',
+    bottomId: 'hs-mamian-skirt',
+    dressId: null,
+    shoesId: 'obsidian-penny-loafers',
+    sourceColors: {
+      outerwear: '#D6B889',
+      bottom: '#2E4052',
+    },
+  },
+  {
+    id: 'cream-shearling-denim',
+    imageUrl: '/src/assets/images/mirror_cream_shearling_1796869268829.jpg',
+    label: '奶油羊羔毛翻领短外套 · 象牙针织 · 深靛原牛',
+    outerwearId: 'cream-shearling-jacket',
+    topId: 'ivory-merino-knit',
+    bottomId: 'indigo-wide-denim',
+    dressId: null,
+    shoesId: 'caramel-suede-loafers',
+    sourceColors: {
+      outerwear: '#F1ECE2',
+      top: '#EAE4D8',
+      bottom: '#212D44',
+    },
+  },
+  {
+    id: 'olive-safari-trousers',
+    imageUrl: '/src/assets/images/mirror_olive_safari_1796869269330.jpg',
+    label: '橄榄绿束腰猎装夹克 · 燕麦西裤 · 焦糖麂皮乐福',
+    outerwearId: 'olive-belted-safari',
+    topId: 'ivory-merino-knit',
+    bottomId: 'oat-tailored-trousers',
+    dressId: null,
+    shoesId: 'caramel-suede-loafers',
+    sourceColors: {
+      outerwear: '#676B53',
+      top: '#EAE4D8',
+      bottom: '#BDB7AC',
+    },
+  },
+  {
+    id: 'cocoa-caramel-skirt',
+    imageUrl: '/src/assets/images/mirror_cocoa_pleated_1796869269430.jpg',
+    label: '可可棕针织 Polo · 焦糖琥珀真丝伞裙',
+    outerwearId: null,
+    topId: 'cocoa-merino-polo',
+    bottomId: 'caramel-satin-midi',
+    dressId: null,
+    shoesId: 'espresso-ankle-boots',
+    sourceColors: {
+      top: '#563F34',
+      bottom: '#A5652E',
+    },
+  },
+  {
+    id: 'ivory-linen-suit',
+    imageUrl: '/src/assets/images/mirror_linen_summer_1796869270328.jpg',
+    label: '象牙亚麻双排扣西装 · 云白衬衫 · 亚麻阔腿裤',
+    outerwearId: 'ivory-linen-blazer',
+    topId: 'crisp-poplin-shirt',
+    bottomId: 'linen-wide-trousers',
+    dressId: null,
+    shoesId: 'ivory-minimal-sneakers',
+    sourceColors: {
+      outerwear: '#EFECE2',
+      top: '#F5F5F3',
+      bottom: '#EDEADF',
+    },
+  },
+  {
+    id: 'crimson-knit-dress',
+    imageUrl: '/src/assets/images/mirror_crimson_knitdress_1796869272012.jpg',
+    label: '绯酒红罗纹收腰针织长裙 · 焦糖切尔西短靴',
+    outerwearId: null,
+    topId: null,
+    bottomId: null,
+    dressId: 'crimson-rib-dress',
+    shoesId: 'espresso-ankle-boots',
+    sourceColors: {
+      dress: '#591B24',
+    },
+  },
+  {
+    id: 'hs-celadon-skirt',
+    imageUrl: '/src/assets/images/mirror_hs_celadon_jacket_1796869273408.jpg',
+    label: '华裳天青竹影短褂 · 鼠尾草真丝百褶裙',
+    outerwearId: 'hs-celadon-jacket',
+    topId: 'hs-pankou-top',
+    bottomId: 'sage-pleated-skirt',
+    dressId: null,
+    shoesId: 'obsidian-penny-loafers',
+    sourceColors: {
+      outerwear: '#A5B4A4',
+      bottom: '#EFEBE1',
+    },
+  },
+  {
+    id: 'hs-xiangyunsha-trousers',
+    imageUrl: '/src/assets/images/mirror_hs_xiangyunsha_coat_1796869908243.jpg',
+    label: '华裳乌金香云纱长衫 · 象牙针织 · 曜石黑重绉西裤',
+    outerwearId: 'hs-xiangyunsha-coat',
+    topId: 'ivory-merino-knit',
+    bottomId: 'obsidian-crepe-trousers',
+    dressId: null,
+    shoesId: 'obsidian-penny-loafers',
+    sourceColors: {
+      outerwear: '#362D27',
+      top: '#EAE4D8',
+      bottom: '#1A1B1E',
+    },
+  },
+  {
+    id: 'hs-lotus-beizi-look',
+    imageUrl: '/src/assets/images/mirror_hs_lotus_beizi_1796869910871.jpg',
+    label: '华裳藕荷玉兰苏绣长褙子 · 月白真丝 · 真丝百褶裙',
+    outerwearId: 'hs-lotus-beizi',
+    topId: 'ivory-silk-camisole',
+    bottomId: 'sage-pleated-skirt',
+    dressId: null,
+    shoesId: 'obsidian-penny-loafers',
+    sourceColors: {
+      outerwear: '#C9B5B3',
+      top: '#F4F0E8',
+      bottom: '#EFEBE1',
+    },
+  },
+  {
+    id: 'hs-indigo-qizhuang-look',
+    imageUrl: '/src/assets/images/mirror_hs_indigo_qizhuang_1796869910694.jpg',
+    label: '华裳青花靛蓝织金祥云旗装长裙',
+    outerwearId: null,
+    topId: null,
+    bottomId: null,
+    dressId: 'hs-indigo-qizhuang',
+    shoesId: 'obsidian-penny-loafers',
+    sourceColors: {
+      dress: '#243854',
+    },
+  },
+  {
+    id: 'dove-cape-couture',
+    imageUrl: '/src/assets/images/mirror_couture_cape_coat_1796869911982.jpg',
+    label: '鸽灰双面羊绒斗篷大衣 · 曜石黑重绉西裤 · 漆皮短靴',
+    outerwearId: 'dove-cashmere-cape',
+    topId: 'ivory-merino-knit',
+    bottomId: 'obsidian-crepe-trousers',
+    dressId: null,
+    shoesId: 'obsidian-patent-boots',
+    sourceColors: {
+      outerwear: '#9A9893',
+      bottom: '#1A1B1E',
+    },
+  },
+  {
+    id: 'plum-velvet-couture',
+    imageUrl: '/src/assets/images/mirror_couture_velvet_blazer_1796869913255.jpg',
+    label: '午夜墨紫天鹅绒高定西装 · 香槟真丝 · 曜石黑西裤',
+    outerwearId: 'plum-velvet-blazer',
+    topId: 'champagne-silk-blouse',
+    bottomId: 'obsidian-crepe-trousers',
+    dressId: null,
+    shoesId: 'obsidian-patent-boots',
+    sourceColors: {
+      outerwear: '#382334',
+      top: '#EBE2D2',
+      bottom: '#1A1B1E',
+    },
+  },
+  {
+    id: 'hs-jade-cinnabar-mamian',
+    imageUrl: '/src/assets/images/mirror_hs_cloud_skirt_1796869913556.jpg',
+    label: '华裳墨玉真丝盘扣衫 · 朱砂织金祥云马面裙',
+    outerwearId: null,
+    topId: 'hs-jade-pankou-top',
+    bottomId: 'hs-cinnabar-mamian',
+    dressId: null,
+    shoesId: 'caramel-suede-loafers',
+    sourceColors: {
+      top: '#273A36',
+      bottom: '#8D2E2A',
+    },
+  },
 ];
 
-export const CURATED_LOOK_PRESETS: Array<{
+export type CuratedLookTheme = 'commute' | 'date' | 'casual' | 'huashang';
+
+export interface CuratedLookPreset {
   id: string;
   title: string;
   subtitle: string;
   previewImageUrl: string;
+  theme: CuratedLookTheme;
+  isMultiAngle?: boolean;
   isHuashang?: boolean;
   outfit: OutfitSelection;
-}> = [
+}
+
+export const CURATED_LOOK_PRESETS: CuratedLookPreset[] = [
+  // === 1–10: Multi-Angle & 360° Turntable Hero Looks ===
   {
     id: 'preset-camel-denim',
     title: '暖驼大衣叠穿',
     subtitle: '5 视角转身 · 秋冬松弛',
     previewImageUrl: '/src/assets/images/mirror_camel_denim_1796672288628.jpg',
+    theme: 'commute',
+    isMultiAngle: true,
     outfit: {
       outerwearId: 'camel-wool-coat',
       topId: 'ivory-merino-knit',
@@ -1325,8 +2434,10 @@ export const CURATED_LOOK_PRESETS: Array<{
   {
     id: 'preset-camel-skirt',
     title: '暖驼大衣 × 真丝百褶',
-    subtitle: '5 视角转身 · 流动廓形',
+    subtitle: '360° 环绕 · 流动廓形',
     previewImageUrl: '/src/assets/images/mirror_camel_skirt_look_1796743522663.jpg',
+    theme: 'date',
+    isMultiAngle: true,
     outfit: {
       outerwearId: 'camel-wool-coat',
       topId: 'ivory-merino-knit',
@@ -1340,6 +2451,8 @@ export const CURATED_LOOK_PRESETS: Array<{
     title: '西装与真丝百褶',
     subtitle: '5 视角转身 · 轻礼服',
     previewImageUrl: '/src/assets/images/mirror_blazer_skirt_1796672289926.jpg',
+    theme: 'commute',
+    isMultiAngle: true,
     outfit: {
       outerwearId: 'charcoal-arch-blazer',
       topId: 'ivory-merino-knit',
@@ -1353,6 +2466,8 @@ export const CURATED_LOOK_PRESETS: Array<{
     title: '大衣配黑裙',
     subtitle: '5 视角转身 · 晚间极简',
     previewImageUrl: '/src/assets/images/mirror_camel_dress_1796672292536.jpg',
+    theme: 'date',
+    isMultiAngle: true,
     outfit: {
       outerwearId: 'camel-wool-coat',
       topId: null,
@@ -1366,6 +2481,8 @@ export const CURATED_LOOK_PRESETS: Array<{
     title: '西装衬衫原牛',
     subtitle: '5 视角转身 · 知识分子',
     previewImageUrl: '/src/assets/images/mirror_blazer_denim_1796672294816.jpg',
+    theme: 'commute',
+    isMultiAngle: true,
     outfit: {
       outerwearId: 'charcoal-arch-blazer',
       topId: 'crisp-poplin-shirt',
@@ -1377,8 +2494,10 @@ export const CURATED_LOOK_PRESETS: Array<{
   {
     id: 'preset-sage-trench',
     title: '烟灰风衣 × 原牛',
-    subtitle: '5 视角转身 · 通勤主力',
+    subtitle: '360° 环绕 · 通勤主力',
     previewImageUrl: '/src/assets/images/mirror_sage_trench_1796718058696.jpg',
+    theme: 'commute',
+    isMultiAngle: true,
     outfit: {
       outerwearId: 'sage-storm-trench',
       topId: 'ivory-merino-knit',
@@ -1390,8 +2509,10 @@ export const CURATED_LOOK_PRESETS: Array<{
   {
     id: 'preset-jacket-trousers',
     title: '短皮衣 × 燕麦裤',
-    subtitle: '5 视角转身 · 高腰比例',
+    subtitle: '360° 环绕 · 高腰比例',
     previewImageUrl: '/src/assets/images/mirror_jacket_trousers_1796709284953.jpg',
+    theme: 'casual',
+    isMultiAngle: true,
     outfit: {
       outerwearId: 'slate-cropped-jacket',
       topId: 'ivory-merino-knit',
@@ -1401,24 +2522,12 @@ export const CURATED_LOOK_PRESETS: Array<{
     },
   },
   {
-    id: 'preset-huashang-full',
-    title: '黛绿马甲 × 青黛马面裙',
-    subtitle: '全套华裳 · 东方高定',
-    previewImageUrl: '/src/assets/images/mirror_huashang_full_look_1796743522085.jpg',
-    isHuashang: true,
-    outfit: {
-      outerwearId: 'hs-velvet-vest',
-      topId: 'hs-pankou-top',
-      bottomId: 'hs-mamian-skirt',
-      dressId: null,
-      shoesId: 'obsidian-penny-loafers',
-    },
-  },
-  {
     id: 'preset-blazer-mamian',
     title: '西装 × 青黛马面裙',
-    subtitle: '5 视角转身 · 华裳新中式',
+    subtitle: '360° 环绕 · 华裳新中式',
     previewImageUrl: '/src/assets/images/mirror_huashang_mix_1796704337260.jpg',
+    theme: 'huashang',
+    isMultiAngle: true,
     isHuashang: true,
     outfit: {
       outerwearId: 'charcoal-arch-blazer',
@@ -1431,8 +2540,10 @@ export const CURATED_LOOK_PRESETS: Array<{
   {
     id: 'preset-velvet-vest',
     title: '黛绿丝绒马甲 × 西裤',
-    subtitle: '5 视角转身 · 华裳轻商务',
+    subtitle: '360° 环绕 · 华裳轻商务',
     previewImageUrl: '/src/assets/images/mirror_velvet_vest_look_1796719083237.jpg',
+    theme: 'huashang',
+    isMultiAngle: true,
     isHuashang: true,
     outfit: {
       outerwearId: 'hs-velvet-vest',
@@ -1445,8 +2556,10 @@ export const CURATED_LOOK_PRESETS: Array<{
   {
     id: 'preset-hs-qipao',
     title: '墨竹提花旗袍长裙',
-    subtitle: '5 视角转身 · 华裳礼服',
+    subtitle: '360° 环绕 · 华裳礼服',
     previewImageUrl: '/src/assets/images/mirror_hs_qipao_look_1796719085059.jpg',
+    theme: 'huashang',
+    isMultiAngle: true,
     isHuashang: true,
     outfit: {
       outerwearId: null,
@@ -1456,11 +2569,157 @@ export const CURATED_LOOK_PRESETS: Array<{
       shoesId: 'obsidian-penny-loafers',
     },
   },
+  // === 11–26: Dedicated Direct Studio Editorial Looks ===
+  {
+    id: 'preset-navy-trench',
+    title: '午夜蓝风衣 × 燕麦西裤',
+    subtitle: '新品实拍 · 冷静通勤',
+    previewImageUrl: '/src/assets/images/mirror_navy_trench_1796843136611.jpg',
+    theme: 'commute',
+    outfit: {
+      outerwearId: 'navy-double-trench',
+      topId: 'crisp-poplin-shirt',
+      bottomId: 'oat-tailored-trousers',
+      dressId: null,
+      shoesId: 'obsidian-penny-loafers',
+    },
+  },
+  {
+    id: 'preset-mocha-suit',
+    title: '摩卡静奢羊毛西服套',
+    subtitle: '新品实拍 · 阔肩气场',
+    previewImageUrl: '/src/assets/images/mirror_mocha_suit_1796843136874.jpg',
+    theme: 'commute',
+    outfit: {
+      outerwearId: 'mocha-relaxed-blazer',
+      topId: 'champagne-silk-blouse',
+      bottomId: 'mocha-wide-trousers',
+      dressId: null,
+      shoesId: 'espresso-ankle-boots',
+    },
+  },
+  {
+    id: 'preset-emerald-gown',
+    title: '祖母绿重磅桑蚕丝长裙',
+    subtitle: '新品实拍 · 晚宴华光',
+    previewImageUrl: '/src/assets/images/mirror_emerald_gown_1796843133583.jpg',
+    theme: 'date',
+    outfit: {
+      outerwearId: null,
+      topId: null,
+      bottomId: null,
+      dressId: 'emerald-silk-gown',
+      shoesId: 'obsidian-penny-loafers',
+    },
+  },
+  {
+    id: 'preset-oat-cableknit',
+    title: '燕麦绞花毛衣 × 真丝百褶',
+    subtitle: '新品实拍 · 刚柔暖织',
+    previewImageUrl: '/src/assets/images/mirror_oat_cableknit_1796843135634.jpg',
+    theme: 'casual',
+    outfit: {
+      outerwearId: null,
+      topId: 'oat-cable-sweater',
+      bottomId: 'sage-pleated-skirt',
+      dressId: null,
+      shoesId: 'espresso-ankle-boots',
+    },
+  },
+  {
+    id: 'preset-hs-ink-cape',
+    title: '水墨山水斗篷 × 黑长裙',
+    subtitle: '华裳新品 · 东方雕塑',
+    previewImageUrl: '/src/assets/images/mirror_hs_ink_cape_1796843155059.jpg',
+    theme: 'huashang',
+    isHuashang: true,
+    outfit: {
+      outerwearId: 'hs-ink-cape',
+      topId: null,
+      bottomId: null,
+      dressId: 'obsidian-column-dress',
+      shoesId: 'obsidian-penny-loafers',
+    },
+  },
+  {
+    id: 'preset-hs-gold-aoqun',
+    title: '鎏金杏色短袄 × 马面裙',
+    subtitle: '华裳新品 · 宫廷雅韵',
+    previewImageUrl: '/src/assets/images/mirror_hs_gold_aoqun_1796843139217.jpg',
+    theme: 'huashang',
+    isHuashang: true,
+    outfit: {
+      outerwearId: 'hs-gold-ao',
+      topId: 'hs-pankou-top',
+      bottomId: 'hs-mamian-skirt',
+      dressId: null,
+      shoesId: 'obsidian-penny-loafers',
+    },
+  },
+  {
+    id: 'preset-burgundy-coat',
+    title: '酒红大衣 × 燕麦西裤',
+    subtitle: '冬日高定 · 显白气场',
+    previewImageUrl: '/src/assets/images/mirror_burgundy_coat_1796841137375.jpg',
+    theme: 'date',
+    outfit: {
+      outerwearId: 'burgundy-belted-coat',
+      topId: 'ivory-merino-knit',
+      bottomId: 'oat-tailored-trousers',
+      dressId: null,
+      shoesId: 'espresso-ankle-boots',
+    },
+  },
+  {
+    id: 'preset-ivory-tweed',
+    title: '粗花呢短外套 × 原牛',
+    subtitle: '法式静奢 · 利落高腰',
+    previewImageUrl: '/src/assets/images/mirror_ivory_tweed_1796841138072.jpg',
+    theme: 'commute',
+    outfit: {
+      outerwearId: 'ivory-tweed-jacket',
+      topId: 'ivory-merino-knit',
+      bottomId: 'indigo-wide-denim',
+      dressId: null,
+      shoesId: 'obsidian-penny-loafers',
+    },
+  },
+  {
+    id: 'preset-hs-songbrocade',
+    title: '绯霞宋锦 × 青黛马面裙',
+    subtitle: '华裳上新 · 织金礼韵',
+    previewImageUrl: '/src/assets/images/mirror_hs_songbrocade_1796841140355.jpg',
+    theme: 'huashang',
+    isHuashang: true,
+    outfit: {
+      outerwearId: 'hs-songbrocade-coat',
+      topId: 'hs-pankou-top',
+      bottomId: 'hs-mamian-skirt',
+      dressId: null,
+      shoesId: 'obsidian-penny-loafers',
+    },
+  },
+  {
+    id: 'preset-huashang-full',
+    title: '黛绿马甲 × 青黛马面裙',
+    subtitle: '全套华裳 · 东方高定',
+    previewImageUrl: '/src/assets/images/mirror_huashang_full_look_1796743522085.jpg',
+    theme: 'huashang',
+    isHuashang: true,
+    outfit: {
+      outerwearId: 'hs-velvet-vest',
+      topId: 'hs-pankou-top',
+      bottomId: 'hs-mamian-skirt',
+      dressId: null,
+      shoesId: 'obsidian-penny-loafers',
+    },
+  },
   {
     id: 'preset-pankou-denim',
     title: '月白盘扣 × 原牛',
     subtitle: '华裳跨模块 · 东方极简',
     previewImageUrl: '/src/assets/images/mirror_huashang_pankou_1796709284683.jpg',
+    theme: 'huashang',
     isHuashang: true,
     outfit: {
       outerwearId: null,
@@ -1475,6 +2734,7 @@ export const CURATED_LOOK_PRESETS: Array<{
     title: '雾霾蓝开衫 × 德训鞋',
     subtitle: '低饱和冷调 · 松弛日常',
     previewImageUrl: '/src/assets/images/mirror_cardigan_look_1796719084811.jpg',
+    theme: 'casual',
     outfit: {
       outerwearId: 'mist-blue-cardigan',
       topId: 'ivory-merino-knit',
@@ -1488,6 +2748,7 @@ export const CURATED_LOOK_PRESETS: Array<{
     title: '月杏真丝斜裁长裙',
     subtitle: '轻礼服胶囊 · 光泽垂坠',
     previewImageUrl: '/src/assets/images/mirror_champagne_dress_look_1796720563246.jpg',
+    theme: 'date',
     outfit: {
       outerwearId: null,
       topId: null,
@@ -1501,6 +2762,7 @@ export const CURATED_LOOK_PRESETS: Array<{
     title: '香槟真丝 × 鼠尾草百褶',
     subtitle: '轻盈无外套 · 温柔通勤',
     previewImageUrl: '/src/assets/images/mirror_silk_blouse_look_1796720564150.jpg',
+    theme: 'commute',
     outfit: {
       outerwearId: null,
       topId: 'champagne-silk-blouse',
@@ -1509,12 +2771,713 @@ export const CURATED_LOOK_PRESETS: Array<{
       shoesId: 'ivory-minimal-sneakers',
     },
   },
+  {
+    id: 'preset-black-dress',
+    title: '曜石黑绉丝直筒长裙',
+    subtitle: '极简晚间 · 雕塑垂感',
+    previewImageUrl: '/src/assets/images/mirror_black_dress_1796672290732.jpg',
+    theme: 'date',
+    outfit: {
+      outerwearId: null,
+      topId: null,
+      bottomId: null,
+      dressId: 'obsidian-column-dress',
+      shoesId: 'obsidian-penny-loafers',
+    },
+  },
+  {
+    id: 'preset-ivory-denim',
+    title: '象牙高领 × 阔腿原牛',
+    subtitle: '极简日常 · 黄金高腰',
+    previewImageUrl: '/src/assets/images/mirror_ivory_denim_1796672293912.jpg',
+    theme: 'casual',
+    outfit: {
+      outerwearId: null,
+      topId: 'ivory-merino-knit',
+      bottomId: 'indigo-wide-denim',
+      dressId: null,
+      shoesId: 'espresso-ankle-boots',
+    },
+  },
+  // === 27–50: Curated Mix-and-Match & Real-Time Fabric Transfer Looks ===
+  {
+    id: 'preset-burgundy-denim',
+    title: '酒红大衣 × 深靛原牛',
+    subtitle: '撞色秋冬 · 复古摩登',
+    previewImageUrl: '/src/assets/images/mirror_burgundy_coat_1796841137375.jpg',
+    theme: 'casual',
+    outfit: {
+      outerwearId: 'burgundy-belted-coat',
+      topId: 'ivory-merino-knit',
+      bottomId: 'indigo-wide-denim',
+      dressId: null,
+      shoesId: 'espresso-ankle-boots',
+    },
+  },
+  {
+    id: 'preset-burgundy-blackdress',
+    title: '酒红大衣 × 曜石黑裙',
+    subtitle: '晚宴叠穿 · 浓郁层次',
+    previewImageUrl: '/src/assets/images/mirror_camel_dress_1796672292536.jpg',
+    theme: 'date',
+    outfit: {
+      outerwearId: 'burgundy-belted-coat',
+      topId: null,
+      bottomId: null,
+      dressId: 'obsidian-column-dress',
+      shoesId: 'espresso-ankle-boots',
+    },
+  },
+  {
+    id: 'preset-burgundy-skirt',
+    title: '酒红大衣 × 鼠尾草百褶',
+    subtitle: '红绿高级撞色 · 画廊约会',
+    previewImageUrl: '/src/assets/images/mirror_camel_skirt_look_1796743522663.jpg',
+    theme: 'date',
+    outfit: {
+      outerwearId: 'burgundy-belted-coat',
+      topId: 'champagne-silk-blouse',
+      bottomId: 'sage-pleated-skirt',
+      dressId: null,
+      shoesId: 'espresso-ankle-boots',
+    },
+  },
+  {
+    id: 'preset-navy-denim',
+    title: '午夜蓝风衣 × 象牙原牛',
+    subtitle: '同色系丹宁 · 都市防雨',
+    previewImageUrl: '/src/assets/images/mirror_navy_trench_1796843136611.jpg',
+    theme: 'casual',
+    outfit: {
+      outerwearId: 'navy-double-trench',
+      topId: 'ivory-merino-knit',
+      bottomId: 'indigo-wide-denim',
+      dressId: null,
+      shoesId: 'ivory-minimal-sneakers',
+    },
+  },
+  {
+    id: 'preset-navy-emerald',
+    title: '午夜蓝风衣 × 祖母绿裙',
+    subtitle: '冷调珠宝色 · 剧场晚装',
+    previewImageUrl: '/src/assets/images/mirror_emerald_gown_1796843133583.jpg',
+    theme: 'date',
+    outfit: {
+      outerwearId: 'navy-double-trench',
+      topId: null,
+      bottomId: null,
+      dressId: 'emerald-silk-gown',
+      shoesId: 'obsidian-penny-loafers',
+    },
+  },
+  {
+    id: 'preset-navy-mocha',
+    title: '午夜蓝风衣 × 摩卡西裤',
+    subtitle: '蓝棕静奢 · 资深职场',
+    previewImageUrl: '/src/assets/images/mirror_navy_trench_1796843136611.jpg',
+    theme: 'commute',
+    outfit: {
+      outerwearId: 'navy-double-trench',
+      topId: 'champagne-silk-blouse',
+      bottomId: 'mocha-wide-trousers',
+      dressId: null,
+      shoesId: 'espresso-ankle-boots',
+    },
+  },
+  {
+    id: 'preset-tweed-oat',
+    title: '粗花呢外套 × 燕麦西裤',
+    subtitle: '奶白同色系 · 法式会议',
+    previewImageUrl: '/src/assets/images/mirror_ivory_tweed_1796841138072.jpg',
+    theme: 'commute',
+    outfit: {
+      outerwearId: 'ivory-tweed-jacket',
+      topId: 'champagne-silk-blouse',
+      bottomId: 'oat-tailored-trousers',
+      dressId: null,
+      shoesId: 'obsidian-penny-loafers',
+    },
+  },
+  {
+    id: 'preset-tweed-skirt',
+    title: '粗花呢外套 × 鼠尾草百褶',
+    subtitle: '名媛松弛感 · 午后茶叙',
+    previewImageUrl: '/src/assets/images/mirror_blazer_skirt_1796672289926.jpg',
+    theme: 'date',
+    outfit: {
+      outerwearId: 'ivory-tweed-jacket',
+      topId: 'ivory-merino-knit',
+      bottomId: 'sage-pleated-skirt',
+      dressId: null,
+      shoesId: 'obsidian-penny-loafers',
+    },
+  },
+  {
+    id: 'preset-tweed-blackdress',
+    title: '粗花呢外套 × 曜石黑裙',
+    subtitle: '经典黑白 · 极简法式',
+    previewImageUrl: '/src/assets/images/mirror_ivory_tweed_1796841138072.jpg',
+    theme: 'date',
+    outfit: {
+      outerwearId: 'ivory-tweed-jacket',
+      topId: null,
+      bottomId: null,
+      dressId: 'obsidian-column-dress',
+      shoesId: 'obsidian-penny-loafers',
+    },
+  },
+  {
+    id: 'preset-mocha-denim',
+    title: '摩卡西装 × 深靛阔腿牛',
+    subtitle: '美拉德复古 · 周五通勤',
+    previewImageUrl: '/src/assets/images/mirror_mocha_suit_1796843136874.jpg',
+    theme: 'casual',
+    outfit: {
+      outerwearId: 'mocha-relaxed-blazer',
+      topId: 'ivory-merino-knit',
+      bottomId: 'indigo-wide-denim',
+      dressId: null,
+      shoesId: 'espresso-ankle-boots',
+    },
+  },
+  {
+    id: 'preset-mocha-champagne',
+    title: '摩卡西装 × 月杏斜裁裙',
+    subtitle: '可可香槟调 · 烛光晚餐',
+    previewImageUrl: '/src/assets/images/mirror_champagne_dress_look_1796720563246.jpg',
+    theme: 'date',
+    outfit: {
+      outerwearId: 'mocha-relaxed-blazer',
+      topId: null,
+      bottomId: null,
+      dressId: 'champagne-slip-dress',
+      shoesId: 'espresso-ankle-boots',
+    },
+  },
+  {
+    id: 'preset-mocha-emerald',
+    title: '摩卡西装 × 祖母绿丝裙',
+    subtitle: '复古森林色 · 晚间酒会',
+    previewImageUrl: '/src/assets/images/mirror_emerald_gown_1796843133583.jpg',
+    theme: 'date',
+    outfit: {
+      outerwearId: 'mocha-relaxed-blazer',
+      topId: null,
+      bottomId: null,
+      dressId: 'emerald-silk-gown',
+      shoesId: 'espresso-ankle-boots',
+    },
+  },
+  {
+    id: 'preset-cable-denim',
+    title: '燕麦绞花毛衣 × 原牛',
+    subtitle: '北欧暖冬 · 慵懒周末',
+    previewImageUrl: '/src/assets/images/mirror_oat_cableknit_1796843135634.jpg',
+    theme: 'casual',
+    outfit: {
+      outerwearId: null,
+      topId: 'oat-cable-sweater',
+      bottomId: 'indigo-wide-denim',
+      dressId: null,
+      shoesId: 'ivory-minimal-sneakers',
+    },
+  },
+  {
+    id: 'preset-cable-mocha',
+    title: '燕麦绞花 × 摩卡西裤',
+    subtitle: '燕麦可可 · 暖意日常',
+    previewImageUrl: '/src/assets/images/mirror_oat_cableknit_1796843135634.jpg',
+    theme: 'casual',
+    outfit: {
+      outerwearId: null,
+      topId: 'oat-cable-sweater',
+      bottomId: 'mocha-wide-trousers',
+      dressId: null,
+      shoesId: 'espresso-ankle-boots',
+    },
+  },
+  {
+    id: 'preset-camel-mocha',
+    title: '暖驼大衣 × 摩卡西裤',
+    subtitle: '大地渐层 · 高级老钱',
+    previewImageUrl: '/src/assets/images/mirror_camel_denim_1796672288628.jpg',
+    theme: 'commute',
+    outfit: {
+      outerwearId: 'camel-wool-coat',
+      topId: 'oat-cable-sweater',
+      bottomId: 'mocha-wide-trousers',
+      dressId: null,
+      shoesId: 'espresso-ankle-boots',
+    },
+  },
+  {
+    id: 'preset-camel-emerald',
+    title: '暖驼大衣 × 祖母绿丝裙',
+    subtitle: '暖驼衬翠 · 节日盛装',
+    previewImageUrl: '/src/assets/images/mirror_camel_dress_1796672292536.jpg',
+    theme: 'date',
+    outfit: {
+      outerwearId: 'camel-wool-coat',
+      topId: null,
+      bottomId: null,
+      dressId: 'emerald-silk-gown',
+      shoesId: 'espresso-ankle-boots',
+    },
+  },
+  {
+    id: 'preset-camel-champagne',
+    title: '暖驼大衣 × 月杏斜裁裙',
+    subtitle: '琥珀同色系 · 柔光气场',
+    previewImageUrl: '/src/assets/images/mirror_camel_dress_1796672292536.jpg',
+    theme: 'date',
+    outfit: {
+      outerwearId: 'camel-wool-coat',
+      topId: null,
+      bottomId: null,
+      dressId: 'champagne-slip-dress',
+      shoesId: 'espresso-ankle-boots',
+    },
+  },
+  {
+    id: 'preset-blazer-oat',
+    title: '炭灰西装 × 燕麦西裤',
+    subtitle: '建筑极简 · 董事会议',
+    previewImageUrl: '/src/assets/images/mirror_blazer_denim_1796672294816.jpg',
+    theme: 'commute',
+    outfit: {
+      outerwearId: 'charcoal-arch-blazer',
+      topId: 'champagne-silk-blouse',
+      bottomId: 'oat-tailored-trousers',
+      dressId: null,
+      shoesId: 'obsidian-penny-loafers',
+    },
+  },
+  {
+    id: 'preset-trench-oat',
+    title: '烟灰风衣 × 燕麦西裤',
+    subtitle: '微雨格调 · 轻熟通勤',
+    previewImageUrl: '/src/assets/images/mirror_sage_trench_1796718058696.jpg',
+    theme: 'commute',
+    outfit: {
+      outerwearId: 'sage-storm-trench',
+      topId: 'crisp-poplin-shirt',
+      bottomId: 'oat-tailored-trousers',
+      dressId: null,
+      shoesId: 'obsidian-penny-loafers',
+    },
+  },
+  {
+    id: 'preset-leather-denim',
+    title: '深咖短皮衣 × 原牛丹宁',
+    subtitle: '复古酷感 · 城市漫游',
+    previewImageUrl: '/src/assets/images/mirror_jacket_trousers_1796709284953.jpg',
+    theme: 'casual',
+    outfit: {
+      outerwearId: 'slate-cropped-jacket',
+      topId: 'champagne-silk-blouse',
+      bottomId: 'indigo-wide-denim',
+      dressId: null,
+      shoesId: 'espresso-ankle-boots',
+    },
+  },
+  {
+    id: 'preset-cardigan-skirt',
+    title: '雾霾蓝开衫 × 鼠尾草百褶',
+    subtitle: '莫兰迪冷调 · 温柔初春',
+    previewImageUrl: '/src/assets/images/mirror_cardigan_look_1796719084811.jpg',
+    theme: 'casual',
+    outfit: {
+      outerwearId: 'mist-blue-cardigan',
+      topId: 'champagne-silk-blouse',
+      bottomId: 'sage-pleated-skirt',
+      dressId: null,
+      shoesId: 'ivory-minimal-sneakers',
+    },
+  },
+  {
+    id: 'preset-hs-songbrocade-oat',
+    title: '绯霞宋锦 × 燕麦西裤',
+    subtitle: '华裳轻通勤 · 现代东方',
+    previewImageUrl: '/src/assets/images/mirror_hs_songbrocade_1796841140355.jpg',
+    theme: 'huashang',
+    isHuashang: true,
+    outfit: {
+      outerwearId: 'hs-songbrocade-coat',
+      topId: 'ivory-merino-knit',
+      bottomId: 'oat-tailored-trousers',
+      dressId: null,
+      shoesId: 'obsidian-penny-loafers',
+    },
+  },
+  {
+    id: 'preset-hs-cape-qipao',
+    title: '水墨斗篷 × 墨竹旗袍',
+    subtitle: '华裳雅集 · 江南烟雨',
+    previewImageUrl: '/src/assets/images/mirror_hs_ink_cape_1796843155059.jpg',
+    theme: 'huashang',
+    isHuashang: true,
+    outfit: {
+      outerwearId: 'hs-ink-cape',
+      topId: null,
+      bottomId: null,
+      dressId: 'hs-qipao-dress',
+      shoesId: 'obsidian-penny-loafers',
+    },
+  },
+  {
+    id: 'preset-hs-gold-mocha',
+    title: '鎏金短袄 × 摩卡阔腿裤',
+    subtitle: '华裳混搭 · 金棕贵气',
+    previewImageUrl: '/src/assets/images/mirror_hs_gold_aoqun_1796843139217.jpg',
+    theme: 'huashang',
+    isHuashang: true,
+    outfit: {
+      outerwearId: 'hs-gold-ao',
+      topId: 'champagne-silk-blouse',
+      bottomId: 'mocha-wide-trousers',
+      dressId: null,
+      shoesId: 'espresso-ankle-boots',
+    },
+  },
+  // === 51–60: New Seasonal Couture, Resort Linen, Knit Dress & Song Celadon Collection ===
+  {
+    id: 'preset-cream-shearling',
+    title: '奶油羊羔毛 × 深靛原牛',
+    subtitle: '新品实拍 · 暖冬松弛',
+    previewImageUrl: '/src/assets/images/mirror_cream_shearling_1796869268829.jpg',
+    theme: 'casual',
+    outfit: {
+      outerwearId: 'cream-shearling-jacket',
+      topId: 'ivory-merino-knit',
+      bottomId: 'indigo-wide-denim',
+      dressId: null,
+      shoesId: 'caramel-suede-loafers',
+    },
+  },
+  {
+    id: 'preset-olive-safari',
+    title: '橄榄猎装夹克 × 燕麦西裤',
+    subtitle: '新品实拍 · 都市机能',
+    previewImageUrl: '/src/assets/images/mirror_olive_safari_1796869269330.jpg',
+    theme: 'commute',
+    outfit: {
+      outerwearId: 'olive-belted-safari',
+      topId: 'ivory-merino-knit',
+      bottomId: 'oat-tailored-trousers',
+      dressId: null,
+      shoesId: 'caramel-suede-loafers',
+    },
+  },
+  {
+    id: 'preset-cocoa-caramel',
+    title: '可可针织 × 焦糖真丝伞裙',
+    subtitle: '新品实拍 · 美拉德流光',
+    previewImageUrl: '/src/assets/images/mirror_cocoa_pleated_1796869269430.jpg',
+    theme: 'date',
+    outfit: {
+      outerwearId: null,
+      topId: 'cocoa-merino-polo',
+      bottomId: 'caramel-satin-midi',
+      dressId: null,
+      shoesId: 'espresso-ankle-boots',
+    },
+  },
+  {
+    id: 'preset-linen-summer',
+    title: '象牙亚麻双排扣西服套',
+    subtitle: '新品实拍 · 轻盈春夏',
+    previewImageUrl: '/src/assets/images/mirror_linen_summer_1796869270328.jpg',
+    theme: 'commute',
+    outfit: {
+      outerwearId: 'ivory-linen-blazer',
+      topId: 'crisp-poplin-shirt',
+      bottomId: 'linen-wide-trousers',
+      dressId: null,
+      shoesId: 'ivory-minimal-sneakers',
+    },
+  },
+  {
+    id: 'preset-crimson-knitdress',
+    title: '绯酒红罗纹收腰针织长裙',
+    subtitle: '新品实拍 · 雕塑廓形',
+    previewImageUrl: '/src/assets/images/mirror_crimson_knitdress_1796869272012.jpg',
+    theme: 'date',
+    outfit: {
+      outerwearId: null,
+      topId: null,
+      bottomId: null,
+      dressId: 'crimson-rib-dress',
+      shoesId: 'espresso-ankle-boots',
+    },
+  },
+  {
+    id: 'preset-hs-celadon',
+    title: '天青竹影短褂 × 真丝百褶',
+    subtitle: '华裳新品 · 宋瓷清韵',
+    previewImageUrl: '/src/assets/images/mirror_hs_celadon_jacket_1796869273408.jpg',
+    theme: 'huashang',
+    isHuashang: true,
+    outfit: {
+      outerwearId: 'hs-celadon-jacket',
+      topId: 'hs-pankou-top',
+      bottomId: 'sage-pleated-skirt',
+      dressId: null,
+      shoesId: 'obsidian-penny-loafers',
+    },
+  },
+  {
+    id: 'preset-shearling-caramel',
+    title: '奶油羊羔毛 × 焦糖真丝裙',
+    subtitle: '暖绒流光 · 冬日约会',
+    previewImageUrl: '/src/assets/images/mirror_cream_shearling_1796869268829.jpg',
+    theme: 'date',
+    outfit: {
+      outerwearId: 'cream-shearling-jacket',
+      topId: 'cocoa-merino-polo',
+      bottomId: 'caramel-satin-midi',
+      dressId: null,
+      shoesId: 'espresso-ankle-boots',
+    },
+  },
+  {
+    id: 'preset-camel-crimson',
+    title: '暖驼大衣 × 绯酒红针织裙',
+    subtitle: '冬日层次 · 显白高级',
+    previewImageUrl: '/src/assets/images/mirror_crimson_knitdress_1796869272012.jpg',
+    theme: 'date',
+    outfit: {
+      outerwearId: 'camel-wool-coat',
+      topId: null,
+      bottomId: null,
+      dressId: 'crimson-rib-dress',
+      shoesId: 'espresso-ankle-boots',
+    },
+  },
+  {
+    id: 'preset-safari-denim',
+    title: '橄榄猎装 × 焦糖乐福原牛',
+    subtitle: '周末松弛 · 复古户外',
+    previewImageUrl: '/src/assets/images/mirror_olive_safari_1796869269330.jpg',
+    theme: 'casual',
+    outfit: {
+      outerwearId: 'olive-belted-safari',
+      topId: 'cocoa-merino-polo',
+      bottomId: 'indigo-wide-denim',
+      dressId: null,
+      shoesId: 'caramel-suede-loafers',
+    },
+  },
+  {
+    id: 'preset-hs-celadon-linen',
+    title: '天青竹影短褂 × 象牙亚麻裤',
+    subtitle: '华裳春夏 · 东方极简',
+    previewImageUrl: '/src/assets/images/mirror_hs_celadon_jacket_1796869273408.jpg',
+    theme: 'huashang',
+    isHuashang: true,
+    outfit: {
+      outerwearId: 'hs-celadon-jacket',
+      topId: 'hs-pankou-top',
+      bottomId: 'linen-wide-trousers',
+      dressId: null,
+      shoesId: 'ivory-minimal-sneakers',
+    },
+  },
+  // === 61–72: Oriental Heritage & Modern Haute Couture Showcase ===
+  {
+    id: 'preset-hs-xiangyunsha',
+    title: '乌金香云纱长衫 × 黑西裤',
+    subtitle: '非遗高定 · 青铜丝光',
+    previewImageUrl: '/src/assets/images/mirror_hs_xiangyunsha_coat_1796869908243.jpg',
+    theme: 'huashang',
+    isHuashang: true,
+    outfit: {
+      outerwearId: 'hs-xiangyunsha-coat',
+      topId: 'ivory-merino-knit',
+      bottomId: 'obsidian-crepe-trousers',
+      dressId: null,
+      shoesId: 'obsidian-penny-loafers',
+    },
+  },
+  {
+    id: 'preset-hs-lotus-beizi',
+    title: '藕荷苏绣长褙子 × 百褶裙',
+    subtitle: '宋韵高定 · 玉兰雅韵',
+    previewImageUrl: '/src/assets/images/mirror_hs_lotus_beizi_1796869910871.jpg',
+    theme: 'huashang',
+    isHuashang: true,
+    outfit: {
+      outerwearId: 'hs-lotus-beizi',
+      topId: 'ivory-silk-camisole',
+      bottomId: 'sage-pleated-skirt',
+      dressId: null,
+      shoesId: 'obsidian-penny-loafers',
+    },
+  },
+  {
+    id: 'preset-hs-indigo-qizhuang',
+    title: '青花靛蓝织金旗装长裙',
+    subtitle: '宋锦礼服 · 东方雕塑',
+    previewImageUrl: '/src/assets/images/mirror_hs_indigo_qizhuang_1796869910694.jpg',
+    theme: 'huashang',
+    isHuashang: true,
+    outfit: {
+      outerwearId: null,
+      topId: null,
+      bottomId: null,
+      dressId: 'hs-indigo-qizhuang',
+      shoesId: 'obsidian-penny-loafers',
+    },
+  },
+  {
+    id: 'preset-dove-cape-couture',
+    title: '鸽灰羊绒斗篷 × 曜石西裤',
+    subtitle: '巴黎高定 · 建筑披肩',
+    previewImageUrl: '/src/assets/images/mirror_couture_cape_coat_1796869911982.jpg',
+    theme: 'commute',
+    outfit: {
+      outerwearId: 'dove-cashmere-cape',
+      topId: 'ivory-merino-knit',
+      bottomId: 'obsidian-crepe-trousers',
+      dressId: null,
+      shoesId: 'obsidian-patent-boots',
+    },
+  },
+  {
+    id: 'preset-plum-velvet-couture',
+    title: '墨紫天鹅绒西装 × 黑西裤',
+    subtitle: '沙龙晚装 · 丝绒收腰',
+    previewImageUrl: '/src/assets/images/mirror_couture_velvet_blazer_1796869913255.jpg',
+    theme: 'date',
+    outfit: {
+      outerwearId: 'plum-velvet-blazer',
+      topId: 'champagne-silk-blouse',
+      bottomId: 'obsidian-crepe-trousers',
+      dressId: null,
+      shoesId: 'obsidian-patent-boots',
+    },
+  },
+  {
+    id: 'preset-hs-jade-cinnabar',
+    title: '墨玉盘扣衫 × 朱砂马面裙',
+    subtitle: '宫廷织金 · 绝美红绿',
+    previewImageUrl: '/src/assets/images/mirror_hs_cloud_skirt_1796869913556.jpg',
+    theme: 'huashang',
+    isHuashang: true,
+    outfit: {
+      outerwearId: null,
+      topId: 'hs-jade-pankou-top',
+      bottomId: 'hs-cinnabar-mamian',
+      dressId: null,
+      shoesId: 'caramel-suede-loafers',
+    },
+  },
+  {
+    id: 'preset-hs-xiangyunsha-silk',
+    title: '乌金香云纱 × 祖母绿长裙',
+    subtitle: '古今高定 · 暗光流彩',
+    previewImageUrl: '/src/assets/images/mirror_hs_xiangyunsha_coat_1796869908243.jpg',
+    theme: 'date',
+    isHuashang: true,
+    outfit: {
+      outerwearId: 'hs-xiangyunsha-coat',
+      topId: null,
+      bottomId: null,
+      dressId: 'emerald-silk-gown',
+      shoesId: 'obsidian-patent-boots',
+    },
+  },
+  {
+    id: 'preset-dove-cape-qipao',
+    title: '鸽灰羊绒斗篷 × 青花旗装',
+    subtitle: '东西融合 · 冬日画廊',
+    previewImageUrl: '/src/assets/images/mirror_couture_cape_coat_1796869911982.jpg',
+    theme: 'huashang',
+    isHuashang: true,
+    outfit: {
+      outerwearId: 'dove-cashmere-cape',
+      topId: null,
+      bottomId: null,
+      dressId: 'hs-indigo-qizhuang',
+      shoesId: 'obsidian-patent-boots',
+    },
+  },
+  {
+    id: 'preset-plum-velvet-cinnabar',
+    title: '墨紫丝绒西装 × 朱砂马面',
+    subtitle: '现代高定 × 华裳礼韵',
+    previewImageUrl: '/src/assets/images/mirror_couture_velvet_blazer_1796869913255.jpg',
+    theme: 'huashang',
+    isHuashang: true,
+    outfit: {
+      outerwearId: 'plum-velvet-blazer',
+      topId: 'ivory-silk-camisole',
+      bottomId: 'hs-cinnabar-mamian',
+      dressId: null,
+      shoesId: 'obsidian-patent-boots',
+    },
+  },
+  {
+    id: 'preset-lotus-beizi-linen',
+    title: '藕荷苏绣褙子 × 象牙亚麻',
+    subtitle: '清雅宋韵 · 春夏漫游',
+    previewImageUrl: '/src/assets/images/mirror_hs_lotus_beizi_1796869910871.jpg',
+    theme: 'casual',
+    isHuashang: true,
+    outfit: {
+      outerwearId: 'hs-lotus-beizi',
+      topId: 'ivory-silk-camisole',
+      bottomId: 'linen-wide-trousers',
+      dressId: null,
+      shoesId: 'ivory-minimal-sneakers',
+    },
+  },
+  {
+    id: 'preset-jade-top-obsidian',
+    title: '墨玉真丝盘扣 × 曜石西裤',
+    subtitle: '新中式职场 · 冷艳干练',
+    previewImageUrl: '/src/assets/images/mirror_hs_cloud_skirt_1796869913556.jpg',
+    theme: 'commute',
+    isHuashang: true,
+    outfit: {
+      outerwearId: null,
+      topId: 'hs-jade-pankou-top',
+      bottomId: 'obsidian-crepe-trousers',
+      dressId: null,
+      shoesId: 'obsidian-patent-boots',
+    },
+  },
+  {
+    id: 'preset-dove-cape-crimson',
+    title: '鸽灰羊绒斗篷 × 绯红针织裙',
+    subtitle: '灰红高级撞色 · 巴黎冬韵',
+    previewImageUrl: '/src/assets/images/mirror_couture_cape_coat_1796869911982.jpg',
+    theme: 'date',
+    outfit: {
+      outerwearId: 'dove-cashmere-cape',
+      topId: null,
+      bottomId: null,
+      dressId: 'crimson-rib-dress',
+      shoesId: 'obsidian-patent-boots',
+    },
+  },
 ];
 
 export type GarmentTintZone = 'none' | 'outerwear' | 'top' | 'bottom' | 'dress';
 
 export interface ResolvedMirrorVisual {
   asset: MirrorLookAsset;
+  /** Optional independent lower-body studio photo (bottom or dress skirt) composited cleanly below the upper hem */
+  lowerAsset: MirrorLookAsset | null;
+  /** WebGL UV Y-height (0=bottom, 1=top) where the upper garment hem meets the lower garment */
+  lowerSpliceY: number;
+  /** Downward curve drop on outer arms/wrists so sleeves & hands drape over the lower garment */
+  lowerSleeveDrop: number;
+  /** Open-front center vertical slit half-width (>0 for open blazers/coats revealing lower garment) */
+  lowerCenterOpenWidth: number;
+  /** Optional independent 3rd-layer studio photo for shoes composited strictly below ankle/shoe line */
+  shoesAsset: MirrorLookAsset | null;
+  /** WebGL UV Y-height (0=bottom, 1=top) below which the independent shoes photo is composited */
+  shoesSpliceY: number;
   tintZone: GarmentTintZone;
   tintColor: string | null;
   sourceColor: string | null;
@@ -1529,10 +3492,85 @@ export interface ResolvedMirrorVisual {
   secondaryGarmentName: string | null;
 }
 
+const CROPPED_OUTERWEAR_IDS = new Set([
+  'slate-cropped-jacket',
+  'ivory-tweed-jacket',
+  'cream-shearling-jacket',
+  'mist-blue-cardigan',
+  'hs-celadon-jacket',
+  'hs-velvet-vest',
+]);
+
+const OPEN_BLAZER_OUTERWEAR_IDS = new Set([
+  'charcoal-arch-blazer',
+  'mocha-relaxed-blazer',
+  'ivory-linen-blazer',
+  'plum-velvet-blazer',
+  'hs-songbrocade-coat',
+  'hs-gold-ao',
+]);
+
+const CLOSED_MID_OUTERWEAR_IDS = new Set([
+  'olive-belted-safari',
+  'dove-cashmere-cape',
+  'hs-ink-cape',
+]);
+
+const OPEN_LONG_COAT_IDS = new Set([
+  'camel-wool-coat',
+  'hs-xiangyunsha-coat',
+  'hs-lotus-beizi',
+]);
+
+const CLOSED_LONG_COAT_IDS = new Set([
+  'sage-storm-trench',
+  'burgundy-belted-coat',
+  'navy-double-trench',
+]);
+
+export function getOuterwearSpliceProfile(outerwearId: string | null): {
+  hemY: number;
+  sleeveDrop: number;
+  centerOpenWidth: number;
+  clearY: number;
+} {
+  if (!outerwearId) {
+    return { hemY: 0.562, sleeveDrop: 0.045, centerOpenWidth: 0.0, clearY: 0.57 };
+  }
+  if (CROPPED_OUTERWEAR_IDS.has(outerwearId)) {
+    return { hemY: 0.542, sleeveDrop: 0.086, centerOpenWidth: 0.0, clearY: 0.555 };
+  }
+  if (OPEN_BLAZER_OUTERWEAR_IDS.has(outerwearId)) {
+    return { hemY: 0.456, sleeveDrop: 0.036, centerOpenWidth: 0.048, clearY: 0.458 };
+  }
+  if (CLOSED_MID_OUTERWEAR_IDS.has(outerwearId)) {
+    return { hemY: 0.456, sleeveDrop: 0.024, centerOpenWidth: 0.0, clearY: 0.458 };
+  }
+  if (OPEN_LONG_COAT_IDS.has(outerwearId)) {
+    return { hemY: 0.254, sleeveDrop: 0.0, centerOpenWidth: 0.056, clearY: 0.245 };
+  }
+  if (CLOSED_LONG_COAT_IDS.has(outerwearId)) {
+    return { hemY: 0.245, sleeveDrop: 0.0, centerOpenWidth: 0.0, clearY: 0.245 };
+  }
+  return { hemY: 0.46, sleeveDrop: 0.036, centerOpenWidth: 0.0, clearY: 0.46 };
+}
+
+function isSkirtGarmentId(bottomId: string | null): boolean {
+  return (
+    bottomId === 'sage-pleated-skirt' ||
+    bottomId === 'hs-mamian-skirt' ||
+    bottomId === 'caramel-satin-midi' ||
+    bottomId === 'hs-cinnabar-mamian'
+  );
+}
+
 /**
- * Deterministically selects the best matching high-resolution photographic look
- * for any combination of worn garments, plus computes up to two simultaneous live
- * WebGL chromatic-locked fabric/color transfers when wearing custom or mix-and-match pieces.
+ * Deterministically selects an independent Upper-Body photographic look (`asset`),
+ * pairs it with an independent Lower-Body photographic look (`lowerAsset`) whenever the
+ * chosen bottom or layered dress differs from `asset`, AND pairs an independent 3rd-layer
+ * `shoesAsset` whenever the chosen footwear differs from the active lower look.
+ * Switching any single slot (outerwear, top, bottom, dress, or shoes) therefore updates
+ * that exact garment without unexpectedly replacing untouched layers.
  */
 export function resolveMirrorLook(
   outfit: OutfitSelection,
@@ -1541,96 +3579,293 @@ export function resolveMirrorLook(
 ): ResolvedMirrorVisual {
   const worn = resolveWornGarments(outfit, wardrobe);
 
-  // Score each editorial look asset by exact garment slot match & silhouette affinity.
-  // Outer silhouette & dresses carry dominant visual weight so changing outerwear or dress
-  // NEVER gets overruled by lingering old top/bottom/shoes slots.
   let bestAsset = MIRROR_LOOK_ASSETS[0];
   let bestScore = -1_000;
 
-  for (const asset of MIRROR_LOOK_ASSETS) {
-    let score = 0;
+  const wantsHuashangOuter = worn.outerwear?.sourceModule === 'huashang';
+  const wantsHuashangDress = worn.dress?.sourceModule === 'huashang';
+  const wantsHuashangTop = worn.top?.sourceModule === 'huashang';
+  const wantsAnyHuashang = worn.list.some((g) => g.sourceModule === 'huashang');
 
-    // 1. Dress presence & exact dress match (strongest structural divider)
-    if (Boolean(outfit.dressId) === Boolean(asset.dressId)) {
-      score += 55;
-      if (outfit.dressId && outfit.dressId === asset.dressId) {
-        score += 115;
-        if (focusCategory === 'dress') score += 110;
+  // Check if user is wearing outerwear layered over a dress AND whether a native coat+dress studio shot exists
+  const isOuterPlusDress = Boolean(outfit.outerwearId && outfit.dressId);
+  const nativeOuterDressMatch = isOuterPlusDress
+    ? MIRROR_LOOK_ASSETS.find(
+        (a) => a.outerwearId === outfit.outerwearId && a.dressId === outfit.dressId,
+      ) ?? null
+    : null;
+
+  // Step 1: Resolve primary (Upper-Body / Dress) studio look.
+  // Upper silhouette (dress, outerwear, or standalone top) carries decisive weight so
+  // switching a bottom or shoes NEVER replaces the user's coat/blazer/top!
+  if (nativeOuterDressMatch) {
+    bestAsset = nativeOuterDressMatch;
+  } else {
+    for (const asset of MIRROR_LOOK_ASSETS) {
+      let score = 0;
+
+      const assetHasHuashangOuter = Boolean(asset.outerwearId?.startsWith('hs-'));
+      const assetHasHuashangDress = Boolean(asset.dressId?.startsWith('hs-'));
+      const assetHasHuashangTop = Boolean(asset.topId?.startsWith('hs-'));
+
+      // Cultural & structural module discipline for upper/dress slots
+      if (worn.outerwear && asset.outerwearId && wantsHuashangOuter !== assetHasHuashangOuter) {
+        score -= 105;
       }
-    } else {
-      score -= 80;
-    }
-
-    // 2. Outerwear presence & exact match (primary full-body visual hero)
-    if (Boolean(outfit.outerwearId) === Boolean(asset.outerwearId)) {
-      score += 42;
-      if (outfit.outerwearId && outfit.outerwearId === asset.outerwearId) {
-        score += 96;
-        if (focusCategory === 'outerwear') score += 110;
-      } else if (worn.outerwear) {
-        if (
-          worn.outerwear.silhouette === 'coat' &&
-          (asset.outerwearId === 'camel-wool-coat' || asset.outerwearId === 'sage-storm-trench')
-        ) {
-          score += worn.outerwear.waterResistant && asset.outerwearId === 'sage-storm-trench' ? 30 : 24;
-        }
-        if (worn.outerwear.silhouette === 'jacket' && asset.outerwearId === 'slate-cropped-jacket') {
-          score += 26;
-        }
-        if (worn.outerwear.silhouette === 'blazer' && asset.outerwearId === 'charcoal-arch-blazer') {
-          score += 24;
-        }
+      if (worn.dress && !isOuterPlusDress && asset.dressId && wantsHuashangDress !== assetHasHuashangDress) {
+        score -= 105;
       }
-    } else if (!outfit.outerwearId && asset.outerwearId) {
-      score -= 48;
-    } else if (outfit.outerwearId && !asset.outerwearId) {
-      score -= 44;
-    }
+      if (!worn.outerwear && worn.top && asset.topId && wantsHuashangTop !== assetHasHuashangTop) {
+        score -= 85;
+      }
+      if (!wantsAnyHuashang && assetHasHuashangTop) {
+        score -= 42;
+      }
 
-    // 3. Bottom match (skirt vs pants silhouette must stay honest)
-    if (outfit.bottomId && outfit.bottomId === asset.bottomId) {
-      score += 58;
-      if (focusCategory === 'bottom') score += 110;
-    } else if (worn.bottom && asset.bottomId) {
-      const wantsSkirt = worn.bottom.silhouette === 'skirt';
-      const assetIsSkirt =
-        asset.bottomId === 'sage-pleated-skirt' || asset.bottomId === 'hs-mamian-skirt';
-      if (wantsSkirt === assetIsSkirt) {
-        score += 24;
+      // 1. Dress presence & exact dress match
+      // When layering outerwear over a dress without a native combo shot, anchor the primary
+      // photo on the outerwear so the dress can be cleanly spliced underneath via `lowerAsset`!
+      if (isOuterPlusDress) {
+        if (asset.dressId === outfit.dressId) score += 36;
+        else if (asset.dressId) score -= 24;
+      } else if (Boolean(outfit.dressId) === Boolean(asset.dressId)) {
+        score += 60;
+        if (outfit.dressId && outfit.dressId === asset.dressId) {
+          score += 155;
+          if (focusCategory === 'dress') score += 60;
+        }
       } else {
-        score -= 48;
+        score -= 95;
       }
-    }
 
-    // 4. Top match
-    if (outfit.topId && outfit.topId === asset.topId) {
-      score += 36;
-      if (focusCategory === 'top') score += 110;
-    } else if (worn.top) {
-      if (
-        worn.top.silhouette === 'shirt' &&
-        (asset.topId === 'crisp-poplin-shirt' ||
-          asset.topId === 'hs-pankou-top' ||
-          asset.topId === 'champagne-silk-blouse')
-      ) {
-        score += 10;
-      } else if (worn.top.silhouette === 'knit' && asset.topId === 'ivory-merino-knit') {
-        score += 10;
+      // 2. Outerwear presence & exact match (primary upper-body anchor)
+      if (Boolean(outfit.outerwearId) === Boolean(asset.outerwearId)) {
+        score += 56;
+        if (outfit.outerwearId && outfit.outerwearId === asset.outerwearId) {
+          score += 175;
+          if (focusCategory === 'outerwear') score += 45;
+        } else if (worn.outerwear) {
+          if (
+            worn.outerwear.silhouette === 'coat' &&
+            (OPEN_LONG_COAT_IDS.has(asset.outerwearId ?? '') ||
+              CLOSED_LONG_COAT_IDS.has(asset.outerwearId ?? '') ||
+              asset.outerwearId === 'hs-ink-cape' ||
+              asset.outerwearId === 'dove-cashmere-cape')
+          ) {
+            score +=
+              worn.outerwear.waterResistant &&
+              (asset.outerwearId === 'sage-storm-trench' ||
+                asset.outerwearId === 'navy-double-trench' ||
+                asset.outerwearId === 'hs-xiangyunsha-coat')
+                ? 30
+                : 24;
+          }
+          if (
+            worn.outerwear.silhouette === 'jacket' &&
+            (CROPPED_OUTERWEAR_IDS.has(asset.outerwearId ?? '') ||
+              asset.outerwearId === 'olive-belted-safari')
+          ) {
+            score += 26;
+          } else if (
+            worn.outerwear.silhouette === 'jacket' &&
+            !wantsHuashangOuter &&
+            asset.outerwearId === 'charcoal-arch-blazer'
+          ) {
+            score += 14;
+          }
+          if (
+            worn.outerwear.silhouette === 'blazer' &&
+            OPEN_BLAZER_OUTERWEAR_IDS.has(asset.outerwearId ?? '')
+          ) {
+            score += 24;
+          }
+        }
+      } else if (!outfit.outerwearId && asset.outerwearId) {
+        // Strong guard: NEVER add an unwanted blazer/coat when user is wearing a standalone top
+        score -= 135;
+      } else if (outfit.outerwearId && !asset.outerwearId) {
+        score -= 95;
       }
-    }
 
-    // 5. Shoes affinity tie-breaker (boosted when user explicitly clicks shoes)
-    if (outfit.shoesId && asset.shoesId && outfit.shoesId === asset.shoesId) {
-      score += focusCategory === 'shoes' ? 38 : 10;
-    }
+      // 3. Top match (decisive anchor when wearing a standalone top without outerwear)
+      if (outfit.topId && outfit.topId === asset.topId) {
+        score += outfit.outerwearId ? 38 : 155;
+        if (focusCategory === 'top') score += 36;
+      } else if (worn.top) {
+        if (
+          worn.top.silhouette === 'shirt' &&
+          (asset.topId === 'crisp-poplin-shirt' ||
+            asset.topId === 'hs-pankou-top' ||
+            asset.topId === 'champagne-silk-blouse' ||
+            asset.topId === 'ivory-silk-camisole' ||
+            asset.topId === 'hs-jade-pankou-top')
+        ) {
+          score += 12;
+        } else if (
+          worn.top.silhouette === 'knit' &&
+          (asset.topId === 'ivory-merino-knit' ||
+            asset.topId === 'oat-cable-sweater' ||
+            asset.topId === 'cocoa-merino-polo')
+        ) {
+          score += 12;
+        }
+      }
 
-    if (score > bestScore) {
-      bestScore = score;
-      bestAsset = asset;
+      // 4. Bottom match (selects native whole-body shot when the exact upper+bottom combo exists,
+      //    without EVER overruling an exact outerwear or standalone-top anchor!)
+      if (outfit.bottomId && outfit.bottomId === asset.bottomId) {
+        score += 44;
+      } else if (worn.bottom && asset.bottomId) {
+        const wantsSkirt = worn.bottom.silhouette === 'skirt';
+        const assetIsSkirt = isSkirtGarmentId(asset.bottomId);
+        if (wantsSkirt === assetIsSkirt) {
+          score += 14;
+        } else {
+          score -= 14;
+        }
+      }
+
+      // 5. Shoes gentle tie-breaker (never overrides upper or bottom silhouettes)
+      if (outfit.shoesId && asset.shoesId && outfit.shoesId === asset.shoesId) {
+        score += 8;
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestAsset = asset;
+      }
     }
   }
 
-  // Collect up to two simultaneous unmatched garments for live WebGL fabric transfer
+  // Step 2: Independently resolve a Lower-Body photographic layer whenever:
+  // (a) the user wears separates and their chosen bottom differs from `bestAsset.bottomId`, OR
+  // (b) the user layers outerwear over a dress and `bestAsset.dressId !== outfit.dressId`.
+  const upperProfile = getOuterwearSpliceProfile(bestAsset.outerwearId);
+  let lowerAsset: MirrorLookAsset | null = null;
+  let effectiveSpliceY = upperProfile.hemY;
+  let effectiveCenterOpenWidth = upperProfile.centerOpenWidth;
+
+  if (isOuterPlusDress && worn.dress && bestAsset.dressId !== worn.dress.id) {
+    // Composite the real standalone dress studio photo cleanly below & inside the outerwear!
+    const dressDonor =
+      MIRROR_LOOK_ASSETS.find((a) => a.dressId === worn.dress!.id && !a.outerwearId) ??
+      MIRROR_LOOK_ASSETS.find((a) => a.dressId === worn.dress!.id) ??
+      null;
+    if (dressDonor && dressDonor.id !== bestAsset.id) {
+      lowerAsset = dressDonor;
+      // For open coats/blazers over a dress, slightly open center slit so dress bodice/skirt reads crisply
+      if (effectiveCenterOpenWidth > 0) {
+        effectiveCenterOpenWidth = Math.max(effectiveCenterOpenWidth, 0.058);
+      }
+    }
+  } else if (!outfit.dressId && worn.bottom && worn.bottom.id !== bestAsset.bottomId) {
+    const wantsHuashangBottom = worn.bottom.sourceModule === 'huashang';
+    let bestLower: MirrorLookAsset | null = null;
+    let bestLowerScore = -1_000;
+
+    for (const candidate of MIRROR_LOOK_ASSETS) {
+      if (candidate.dressId || !candidate.bottomId) continue;
+
+      const candProfile = getOuterwearSpliceProfile(candidate.outerwearId);
+      // Donor lower photo MUST be uncovered at or above the upper garment's hem line
+      // so the donor's own jacket/coat lapels never poke out below the user's top/jacket!
+      if (candProfile.clearY < upperProfile.hemY - 0.015) continue;
+
+      let lScore = 0;
+      const candIsHuashangBottom = candidate.bottomId.startsWith('hs-');
+      if (wantsHuashangBottom !== candIsHuashangBottom) {
+        lScore -= 90;
+      }
+
+      if (candidate.bottomId === worn.bottom.id) {
+        lScore += 140;
+      } else {
+        const wantsSkirt = worn.bottom.silhouette === 'skirt';
+        const candIsSkirt = isSkirtGarmentId(candidate.bottomId);
+        if (wantsSkirt === candIsSkirt) {
+          lScore += 42;
+        } else {
+          lScore -= 120;
+        }
+      }
+
+      // Strongly prefer completely uncovered waist-down donors (standalone top + bottom)
+      if (!candidate.outerwearId) lScore += 28;
+      else if (CROPPED_OUTERWEAR_IDS.has(candidate.outerwearId)) lScore += 14;
+
+      // Tie-break by matching shoes so even the footwear aligns whenever possible
+      if (outfit.shoesId && candidate.shoesId === outfit.shoesId) {
+        lScore += 20;
+      }
+
+      if (lScore > bestLowerScore) {
+        bestLowerScore = lScore;
+        bestLower = candidate;
+      }
+    }
+
+    // Activate lower photo splice when we found a clean exact bottom match OR a clean
+    // silhouette-matched donor (e.g. switching from trousers to skirt or custom skirt!)
+    if (bestLower && bestLowerScore >= 50) {
+      const exactBottomMatch = bestLower.bottomId === worn.bottom.id;
+      const fixesSilhouetteMismatch =
+        isSkirtGarmentId(bestAsset.bottomId) !== (worn.bottom.silhouette === 'skirt');
+      if (exactBottomMatch || fixesSilhouetteMismatch) {
+        lowerAsset = bestLower;
+      }
+    }
+  }
+
+  // Step 2.5: Independently resolve a 3rd-layer Real-Photo Shoes splice whenever the user
+  // selects footwear that differs from the active lower/primary look's photographed shoes.
+  const effectiveLowerLook = lowerAsset ?? bestAsset;
+  const activeLowerIsSkirtOrDress = Boolean(
+    effectiveLowerLook.dressId || isSkirtGarmentId(effectiveLowerLook.bottomId),
+  );
+  let shoesAsset: MirrorLookAsset | null = null;
+  const shoesSpliceY = activeLowerIsSkirtOrDress ? 0.140 : 0.132;
+
+  if (worn.shoes && effectiveLowerLook.shoesId !== worn.shoes.id) {
+    let bestShoeDonor: MirrorLookAsset | null = null;
+    let bestShoeScore = -1_000;
+
+    for (const candidate of MIRROR_LOOK_ASSETS) {
+      if (candidate.shoesId !== worn.shoes.id) continue;
+      let sScore = 100;
+      const candIsSkirtOrDress = Boolean(
+        candidate.dressId || isSkirtGarmentId(candidate.bottomId),
+      );
+      // Strongly prefer matching hem geometry (trousers-with-trousers, skirt/dress-with-skirt/dress)
+      // so shoe splice blends seamlessly at the ankle/cuff boundary!
+      if (candIsSkirtOrDress === activeLowerIsSkirtOrDress) {
+        sScore += 48;
+      } else {
+        sScore -= 20;
+      }
+      if (worn.bottom && candidate.bottomId === worn.bottom.id) {
+        sScore += 24;
+      }
+      if (worn.dress && candidate.dressId === worn.dress.id) {
+        sScore += 24;
+      }
+      // Prefer clean studio frontal cutouts without long coat hems overlapping the ankle
+      if (!candidate.outerwearId || CROPPED_OUTERWEAR_IDS.has(candidate.outerwearId)) {
+        sScore += 10;
+      }
+
+      if (sScore > bestShoeScore) {
+        bestShoeScore = sScore;
+        bestShoeDonor = candidate;
+      }
+    }
+
+    if (bestShoeDonor && bestShoeDonor.id !== effectiveLowerLook.id) {
+      shoesAsset = bestShoeDonor;
+    }
+  }
+
+  // Step 3: Collect up to two simultaneous unmatched garments for live WebGL fabric transfer.
+  // When `lowerAsset` already supplies the exact photographed bottom or dress, no recolor is needed!
   const mismatches: Array<{
     zone: GarmentTintZone;
     garment: Garment;
@@ -1644,20 +3879,32 @@ export function resolveMirrorLook(
       sourceColor: bestAsset.sourceColors.outerwear,
     });
   }
-  if (worn.dress && worn.dress.id !== bestAsset.dressId && bestAsset.sourceColors.dress) {
+  const effectiveDressAsset = lowerAsset?.dressId ? lowerAsset : bestAsset;
+  if (
+    worn.dress &&
+    worn.dress.id !== effectiveDressAsset.dressId &&
+    effectiveDressAsset.sourceColors.dress
+  ) {
     mismatches.push({
       zone: 'dress',
       garment: worn.dress,
-      sourceColor: bestAsset.sourceColors.dress,
+      sourceColor: effectiveDressAsset.sourceColors.dress,
     });
   }
-  if (worn.bottom && worn.bottom.id !== bestAsset.bottomId && bestAsset.sourceColors.bottom) {
+
+  const effectiveBottomAsset = lowerAsset ?? bestAsset;
+  if (
+    worn.bottom &&
+    worn.bottom.id !== effectiveBottomAsset.bottomId &&
+    effectiveBottomAsset.sourceColors.bottom
+  ) {
     mismatches.push({
       zone: 'bottom',
       garment: worn.bottom,
-      sourceColor: bestAsset.sourceColors.bottom,
+      sourceColor: effectiveBottomAsset.sourceColors.bottom,
     });
   }
+
   if (worn.top && worn.top.id !== bestAsset.topId && bestAsset.sourceColors.top) {
     mismatches.push({
       zone: 'top',
@@ -1671,6 +3918,12 @@ export function resolveMirrorLook(
 
   return {
     asset: bestAsset,
+    lowerAsset,
+    lowerSpliceY: effectiveSpliceY,
+    lowerSleeveDrop: upperProfile.sleeveDrop,
+    lowerCenterOpenWidth: effectiveCenterOpenWidth,
+    shoesAsset,
+    shoesSpliceY,
     tintZone: primary ? primary.zone : 'none',
     tintColor: primary ? primary.garment.primaryColor : null,
     sourceColor: primary ? primary.sourceColor : null,

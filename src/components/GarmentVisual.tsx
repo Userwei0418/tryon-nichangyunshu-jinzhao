@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { Garment } from '../types/wardrobe';
+import { resolveStudioCutoutUrl } from '../utils/cutoutResolver';
 
 interface GarmentVisualProps {
   garment: Garment;
@@ -404,24 +405,48 @@ function TechnicalFlatSvg({ garment }: { garment: Garment }) {
 
 export function GarmentVisual({ garment, className = '' }: GarmentVisualProps) {
   const [imgFailed, setImgFailed] = useState(false);
-  const [imgLoaded, setImgLoaded] = useState(false);
-  const showImage = Boolean(garment.imageUrl) && !imgFailed;
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
+  const resolved = garment.imageUrl
+    ? resolveStudioCutoutUrl(garment.imageUrl)
+    : { url: '', hasNativeAlpha: false };
+  const showImage = Boolean(resolved.url) && !imgFailed;
+  const isLoaded = loadedSrc === resolved.url;
 
   return (
     <div
-      className={`relative overflow-hidden bg-[#F1F0EC] flex items-center justify-center ${className}`}
+      className={`relative overflow-hidden flex items-center justify-center ${
+        resolved.hasNativeAlpha
+          ? 'bg-gradient-to-b from-[#EDEAE2] via-[#EAE7DF] to-[#E1DDD3]'
+          : 'bg-[#ECEAE3]'
+      } ${className}`}
     >
       {showImage ? (
-        <img
-          src={garment.imageUrl}
-          alt={garment.name}
-          referrerPolicy="no-referrer"
-          onLoad={() => setImgLoaded(true)}
-          onError={() => setImgFailed(true)}
-          className={`w-full h-full object-cover transition-all duration-300 group-hover:scale-[1.03] ${
-            imgLoaded ? 'opacity-100' : 'opacity-0'
-          }`}
-        />
+        <>
+          {resolved.hasNativeAlpha && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-[22%] bottom-[5%] h-[6%] rounded-full bg-[#3A352C]/14 blur-[5px]"
+            />
+          )}
+          <img
+            src={resolved.url}
+            alt={garment.name}
+            referrerPolicy="no-referrer"
+            onLoad={() => setLoadedSrc(resolved.url)}
+            onError={() => setImgFailed(true)}
+            className={`relative z-[1] w-full h-full transition-all duration-300 group-hover:scale-[1.03] ${
+              resolved.hasNativeAlpha
+                ? 'object-contain object-bottom pt-2 pb-1 px-1 drop-shadow-[0_4px_10px_rgba(32,28,22,0.10)]'
+                : 'object-cover'
+            } ${isLoaded ? 'opacity-100' : 'opacity-0'}`}
+          />
+          {resolved.hasNativeAlpha && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0 z-[2] h-[7%] bg-gradient-to-t from-[#E1DDD3] via-[#E1DDD3]/55 to-transparent"
+            />
+          )}
+        </>
       ) : (
         <TechnicalFlatSvg garment={garment} />
       )}

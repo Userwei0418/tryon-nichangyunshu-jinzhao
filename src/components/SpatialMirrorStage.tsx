@@ -13,14 +13,22 @@ import {
   ChevronUp,
   Columns2,
   Eye,
+  Film,
   Hand,
+  Image as ImageIcon,
+  Lock,
   Pause,
   Play,
+  RefreshCw,
   Rotate3d,
   RotateCcw,
   Ruler,
   Scan,
+  Sparkles,
   Sun,
+  Unlock,
+  UserCheck,
+  X,
   ZoomIn,
 } from 'lucide-react';
 import type {
@@ -28,8 +36,15 @@ import type {
   GarmentCategory,
   LightingMoodId,
   OutfitSelection,
+  StudioSceneId,
   VirtualSelfProfile,
 } from '../types/wardrobe';
+import {
+  DEFAULT_STUDIO_SCENE,
+  resolveStudioScene,
+  STUDIO_SCENE_ORDER,
+  STUDIO_SCENES,
+} from '../utils/studioScenes';
 import {
   CATEGORY_LABELS,
   computeBodyRigScales,
@@ -37,9 +52,11 @@ import {
   LIGHTING_META,
   MIRROR_LOOK_ASSETS,
   resolveMirrorLook,
+  type TurntableAngleSpec,
 } from '../utils/wardrobeLogic';
 import {
   applyDragGesture,
+  applyPinchGesture,
   applyWheelZoom,
   computeAutoTurnYaw,
   computePerspectiveHomography3x3,
@@ -49,59 +66,72 @@ import {
   moodIndexFromId,
   resolveTurntableSample,
   settleTurntableYaw,
+  shortestYawDelta,
   stepLightingMoodWeights,
   stepMomentum,
+  wrapYaw360,
   type LightingMoodWeights,
   type MirrorInteractMode,
   type MirrorVelocity,
   type MirrorViewState,
 } from '../utils/mirrorInteraction';
 import { extractMatteFromImage } from '../utils/studioMatting';
+import {
+  applyFilmPreset,
+  DEFAULT_FILM_LOOK,
+  FILM_PRESET_ORDER,
+  FILM_PRESETS,
+  isFilmLookActive,
+  resolveFilmUniformData,
+  type FilmLookConfig,
+} from '../utils/filmLook';
+import {
+  CANONICAL_HEAD_LOCK_IMAGE_URL,
+  computeHeadLockYawWeight,
+  DEFAULT_HEAD_ANCHOR,
+  detectHeadAnchorFromImage,
+  type HeadAnchor,
+} from '../utils/headIdentityLock';
+import {
+  computeTurnStabilization,
+  DEFAULT_POSE_KEYPOINTS,
+  detectPoseKeypointsFromImage,
+  detectPoseKeypointsFromRgba,
+  packPoseKeypointsToVec4s,
+  smoothPoseKeypoints,
+  type PoseKeypoints,
+} from '../utils/poseMeshWarp';
+import {
+  resolveStudioCutoutUrl,
+  resolveStudioSceneImageUrl,
+} from '../utils/cutoutResolver';
+import { GarmentVisual } from './GarmentVisual';
 
-// Precomputed neural-matted RGBA studio cutouts (pixel-accurate hair & garment edges,
-// zero room/furniture bleed, normalized foot placement on permanent travertine plinth).
-const CUTOUT_MODULES = import.meta.glob('../assets/images/cutouts/*.webp', {
-  eager: true,
-  import: 'default',
-}) as Record<string, string>;
-
-const CUTOUT_BY_BASENAME = new Map<string, string>(
-  Object.entries(CUTOUT_MODULES).map(([filePath, resolvedUrl]) => {
-    const file = filePath.split('/').pop() ?? '';
-    return [file.replace(/\.webp$/i, ''), resolvedUrl];
-  }),
-);
-
-function resolveMirrorCutoutUrl(originalUrl: string): {
-  url: string;
-  hasNativeAlpha: boolean;
-} {
-  const clean = originalUrl.split('?')[0].split('#')[0];
-  const filename = clean.split('/').pop() ?? '';
-  const stripped = filename
-    .replace(/-[A-Za-z0-9_-]{6,16}\.(jpe?g|png|webp)$/i, '')
-    .replace(/\.(jpe?g|png|webp)$/i, '');
-
-  const direct = CUTOUT_BY_BASENAME.get(stripped);
-  if (direct) return { url: direct, hasNativeAlpha: true };
-
-  // Fallback prefix match for any custom asset bundler hash formats
-  for (const [base, cutoutUrl] of CUTOUT_BY_BASENAME.entries()) {
-    if (filename.startsWith(base)) {
-      return { url: cutoutUrl, hasNativeAlpha: true };
-    }
-  }
-  return { url: originalUrl, hasNativeAlpha: false };
-}
+const resolveMirrorCutoutUrl = resolveStudioCutoutUrl;
 
 interface CachedMirrorAsset {
   tex: THREE.Texture;
   maskTex: THREE.DataTexture | null;
   hasNativeAlpha: boolean;
+  headAnchor: HeadAnchor;
+  poseKeypoints: PoseKeypoints;
 }
 
 export interface SpatialMirrorHandle {
-  captureSnapshot: () => string | null;
+  captureSnapshot: (options?: { rawWithoutFilm?: boolean }) => string | null;
+}
+
+export interface StudioPlateMirrorOverride {
+  outfitKey: string;
+  imageUrl: string;
+  gradeLabel: string;
+}
+
+interface BaselineMeta {
+  compositeKey: string;
+  url: string;
+  label: string;
+  paletteHexes: string[];
 }
 
 interface SpatialMirrorStageProps {
@@ -112,6 +142,15 @@ interface SpatialMirrorStageProps {
   focusCategory?: GarmentCategory | null;
   lightingMood: LightingMoodId;
   onLightingChange: (mood: LightingMoodId) => void;
+  studioScene?: StudioSceneId;
+  onStudioSceneChange?: (scene: StudioSceneId) => void;
+  filmLook?: FilmLookConfig;
+  onFilmLookChange?: (next: FilmLookConfig) => void;
+  onToggleGarment?: (garment: Garment) => void;
+  onRestoreDefaultOutfit?: () => void;
+  onOpenL2Compare?: () => void;
+  studioPlateOverride?: StudioPlateMirrorOverride | null;
+  onClearStudioPlate?: () => void;
   onCaptureLook: () => void;
   onSwitchTo3D?: () => void;
 }
@@ -141,15 +180,36 @@ const FRAGMENT_SHADER = `
   uniform sampler2D uTexCurr;
   uniform sampler2D uMaskCurr;
   uniform sampler2D uTexAdj;
-  uniform sampler2D uMaskAdj;
   uniform sampler2D uTexFadeFrom;
-  uniform sampler2D uMaskFadeFrom;
   uniform sampler2D uTexPrev;
   uniform sampler2D uMaskPrev;
+  uniform sampler2D uTexLower;
+  uniform sampler2D uTexLowerPrev;
+  uniform sampler2D uTexShoes;
+  uniform sampler2D uTexShoesPrev;
   uniform sampler2D uSwatchTex;
   uniform sampler2D uSwatchTex2;
+  uniform sampler2D uTexSceneCurr;
+  uniform sampler2D uTexScenePrev;
   uniform float uUseNativeAlpha;
   uniform float uUseNativeAlphaPrev;
+  uniform float uHasLowerLayer;
+  uniform vec4 uLowerAlign;       // (upperWaistCx, lowerWaistCx, xScale, lowerYOffset)
+  uniform vec4 uSpliceParams;     // (spliceY, sleeveDrop, centerOpenWidth, upperWaistY)
+  uniform float uHasLowerLayerPrev;
+  uniform vec4 uLowerAlignPrev;
+  uniform vec4 uSpliceParamsPrev;
+  uniform float uHasShoesLayer;
+  uniform vec4 uShoesAlign;       // (bodyFootCx, shoesFootCx, shoeSpliceY, shoesYOffset)
+  uniform float uHasShoesLayerPrev;
+  uniform vec4 uShoesAlignPrev;
+  uniform float uShoesAreLight;
+  uniform float uHasSceneCurr;
+  uniform float uHasScenePrev;
+  uniform float uSceneMix;
+  uniform vec3 uSceneAmbient;
+  uniform vec3 uSceneFloorBounce;
+  uniform vec4 uSceneMetrics;     // (sceneDarkness, shadowStrength, floorPivotY, reserved)
   uniform float uHasAngles;
   uniform float uHasSwatch;
   uniform float uHasSwatch2;
@@ -187,10 +247,31 @@ const FRAGMENT_SHADER = `
   // Parametric anthropometric body calibration & live virtual-self appearance
   uniform float uHeightScale;
   uniform float uShoulderScale;
+  uniform float uChestScale;
   uniform float uWaistScale;
   uniform float uHipScale;
+  uniform float uSleeveScale;
   uniform vec3 uSkinTone;      // target sRGB skin tone (baseline #E5C7B2)
   uniform vec3 uHairColor;     // target sRGB hair color (baseline #231F20)
+
+  // Adaptive pose-keypoint mesh deformation & wide-angle turn boundary stabilization
+  uniform float uTurnStability;    // 0 at rest .. 1 during wide-angle turns
+  uniform float uWarpAlignWeight;  // 0..1 cross-angle keypoint correspondence warp
+  uniform vec4 uPoseCurr0;         // (shoulderCx, shoulderHalfW, shoulderY, neckCx)
+  uniform vec4 uPoseCurr1;         // (chestCx, chestHalfW, chestY, neckY)
+  uniform vec4 uPoseCurr2;         // (waistCx, waistHalfW, waistY, crownY)
+  uniform vec4 uPoseCurr3;         // (hipCx, hipHalfW, hipY, soleY)
+  uniform vec4 uPoseCurr4;         // (hemCx, hemHalfW, hemY, confidence)
+  uniform vec4 uPoseAdj0;
+  uniform vec4 uPoseAdj1;
+  uniform vec4 uPoseAdj2;
+  uniform vec4 uPoseAdj3;
+  uniform vec4 uPoseAdj4;
+  uniform vec4 uPoseFrom0;
+  uniform vec4 uPoseFrom1;
+  uniform vec4 uPoseFrom2;
+  uniform vec4 uPoseFrom3;
+  uniform vec4 uPoseFrom4;
 
   // Dual-zone chromatic-locked custom garment transfer
   uniform float uTintZone;     // 0 none, 1 outerwear, 2 top, 3 bottom, 4 dress
@@ -199,7 +280,8 @@ const FRAGMENT_SHADER = `
   uniform float uTintZone2;
   uniform vec3 uTintColor2;
   uniform vec3 uSourceColor2;
-  uniform float uOuterBottomY; // 0.425 for blazer/jacket hem, 0.22 for long coat hem
+  uniform float uOuterBottomY; // 0.545 cropped jacket, 0.455 blazer/mid-jacket, 0.24 long coat
+  uniform float uBottomSleeveGuard; // 1.0 when untinted outerwear shares similar color with bottom (e.g. mocha suit)
   uniform float uFabricSheen;  // specular multiplier by fabric
   uniform float uFabricType;   // 0 wool, 1 knit, 2 denim, 3 silk, 4 cotton, 5 leather
   uniform float uMetallicFactor;
@@ -208,6 +290,23 @@ const FRAGMENT_SHADER = `
 
   // True in-shader optical 2.4x fabric loupe
   uniform vec3 uLoupe;
+
+  // Real-time analog Film Look grading & organic 35mm silver-halide grain
+  uniform float uFilmActive;
+  uniform vec4 uFilmParams;        // (grain, fade, warmth, halation)
+  uniform vec4 uFilmTone;          // (contrast, saturation, monoAmount, splitStrength)
+  uniform vec3 uFilmShadowTint;
+  uniform vec3 uFilmHighlightTint;
+
+  // Client-side Identity Head-Lock Fusion (keeps canonical face & hairstyle rock-steady across outfits)
+  uniform sampler2D uTexHeadRef;
+  uniform float uHeadLockWeight;   // 0..1 (1.0 at frontal view, smoothly fades to 0 during side/back rotation)
+  uniform vec4 uHeadRefAnchor;     // (centerX, neckY, headHeight, crownY)
+  uniform vec3 uHeadRefSkin;
+  uniform vec4 uHeadCurrAnchor;
+  uniform vec3 uHeadCurrSkin;
+  uniform vec4 uHeadPrevAnchor;
+  uniform vec3 uHeadPrevSkin;
 
   float luma(vec3 c) {
     return dot(c, vec3(0.299, 0.587, 0.114));
@@ -247,32 +346,132 @@ const FRAGMENT_SHADER = `
     return clamp(body * (0.64 + subtleRim * 0.10) + core * 0.24, 0.0, 1.0);
   }
 
-  // Gentle Gaussian-windowed anthropometric proportion calibration (exact identity at default profile)
+  // Piecewise-Hermite silhouette centerX & halfWidth evaluator across detected pose keypoints
+  vec2 evalPoseProfile(vec4 b0, vec4 b1, vec4 b2, vec4 b3, vec4 b4, float y) {
+    // Bands ordered bottom -> top: hem(b4) -> hip(b3) -> waist(b2) -> chest(b1) -> shoulder(b0) -> neck(b0.w, b1.w)
+    if (y <= b4.z) return b4.xy;
+    if (y <= b3.z) {
+      float t = smoothstep(b4.z, max(b4.z + 0.001, b3.z), y);
+      return mix(b4.xy, b3.xy, t);
+    }
+    if (y <= b2.z) {
+      float t = smoothstep(b3.z, max(b3.z + 0.001, b2.z), y);
+      return mix(b3.xy, b2.xy, t);
+    }
+    if (y <= b1.z) {
+      float t = smoothstep(b2.z, max(b2.z + 0.001, b1.z), y);
+      return mix(b2.xy, b1.xy, t);
+    }
+    if (y <= b0.z) {
+      float t = smoothstep(b1.z, max(b1.z + 0.001, b0.z), y);
+      return mix(b1.xy, b0.xy, t);
+    }
+    float tNeck = smoothstep(b0.z, max(b0.z + 0.001, b1.w), y);
+    return mix(b0.xy, vec2(b0.w, max(0.045, b0.y * 0.45)), tNeck);
+  }
+
+  // Cross-angle pose-keypoint correspondence mesh warp:
+  // Aligns source frame keypoints onto an interpolated target pose skeleton so shoulders,
+  // sleeves, waistlines, and skirt hems morph cohesively during wide-angle turns without jitter.
+  vec2 warpPoseToTarget(
+    vec2 uv,
+    vec4 s0, vec4 s1, vec4 s2, vec4 s3, vec4 s4,
+    vec4 d0, vec4 d1, vec4 d2, vec4 d3, vec4 d4,
+    float strength
+  ) {
+    if (strength <= 0.002) return uv;
+    float conf = min(s4.w, d4.w);
+    if (conf < 0.25) return uv;
+
+    // Pin crown/head and plinth sole smoothly so face & footwear never swim
+    float footPin = smoothstep(s3.w, s3.w + 0.09, uv.y);
+    float headPin = smoothstep(s2.w, s2.w - 0.11, uv.y);
+    float effW = strength * (0.26 + 0.74 * footPin * headPin);
+
+    vec2 srcBand = evalPoseProfile(s0, s1, s2, s3, s4, uv.y);
+    vec2 dstBand = evalPoseProfile(d0, d1, d2, d3, d4, uv.y);
+
+    // Jacobian-clamped width ratio preserves fabric weave and prevents fold-over
+    float ratio = mix(1.0, clamp(srcBand.y / max(0.045, dstBand.y), 0.78, 1.28), effW);
+    float tgtCx = mix(srcBand.x, dstBand.x, effW);
+    float alignedX = srcBand.x + (uv.x - tgtCx) * ratio;
+
+    float srcSpan = max(0.25, s0.z - s4.z);
+    float dstSpan = max(0.25, d0.z - d4.z);
+    float yScale = mix(1.0, clamp(srcSpan / dstSpan, 0.94, 1.06), effW * 0.52);
+    float alignedY = s2.z + (uv.y - mix(s2.z, d2.z, effW)) * yScale;
+
+    return clamp(vec2(alignedX, alignedY), vec2(0.002), vec2(0.998));
+  }
+
+  // Pose-keypoint anchored anthropometric mesh calibration (exact identity at default profile)
   vec2 applyBodyCalibration(vec2 uv) {
     float deltaSum =
       abs(uHeightScale - 1.0) +
       abs(uShoulderScale - 1.0) +
+      abs(uChestScale - 1.0) +
       abs(uWaistScale - 1.0) +
-      abs(uHipScale - 1.0);
+      abs(uHipScale - 1.0) +
+      abs(uSleeveScale - 1.0);
     if (deltaSum < 0.002) return uv;
 
-    vec2 c = uv - vec2(0.5, 0.5);
-    float centerMask = exp(-pow(c.x / 0.25, 2.0));
+    vec2 poseAtY = evalPoseProfile(uPoseCurr0, uPoseCurr1, uPoseCurr2, uPoseCurr3, uPoseCurr4, uv.y);
+    float cx = poseAtY.x;
+    float dx = uv.x - cx;
+    float centerMask = exp(-pow(dx / max(0.20, poseAtY.y * 1.9), 2.0));
+
+    float soleY = uPoseCurr3.w;
+    float crownY = uPoseCurr2.w;
+    float neckY = uPoseCurr1.w;
 
     float hDelta = (uHeightScale - 1.0) * 0.36;
-    float yShift = (uv.y - 0.52) * (-hDelta) * centerMask * smoothstep(0.06, 0.22, uv.y) * smoothstep(0.96, 0.84, uv.y);
+    float yShift = (uv.y - uPoseCurr2.z) * (-hDelta) * centerMask *
+      smoothstep(soleY, soleY + 0.14, uv.y) * smoothstep(crownY + 0.03, crownY - 0.09, uv.y);
+    float v = clamp(uv.y + yShift, 0.002, 0.998);
 
-    float shoulderBand = exp(-pow((uv.y - 0.73) / 0.10, 2.0));
-    float waistBand    = exp(-pow((uv.y - 0.58) / 0.08, 2.0));
-    float hipBand      = exp(-pow((uv.y - 0.48) / 0.10, 2.0));
+    // Protect head/face region above neckY from horizontal width distortion
+    float headProtect = 1.0 - smoothstep(neckY - 0.02, neckY + 0.045, v);
 
-    float widthFactor = 1.0
-      + (uShoulderScale - 1.0) * 0.40 * shoulderBand
-      + (uWaistScale    - 1.0) * 0.42 * waistBand
-      + (uHipScale      - 1.0) * 0.40 * hipBand;
+    float shoulderBand = exp(-pow((v - uPoseCurr0.z) / 0.085, 2.0));
+    float chestBand    = exp(-pow((v - uPoseCurr1.z) / 0.085, 2.0));
+    float waistBand    = exp(-pow((v - uPoseCurr2.z) / 0.085, 2.0));
+    float hipBand      = exp(-pow((v - uPoseCurr3.z) / 0.095, 2.0));
 
-    float xNew = 0.5 + mix(c.x, c.x / max(0.76, widthFactor), centerMask * 0.84);
-    return vec2(xNew, clamp(uv.y + yShift, 0.002, 0.998));
+    float widthFactor = clamp(
+      1.0 + headProtect * (
+        (uShoulderScale - 1.0) * 0.40 * shoulderBand +
+        (uChestScale    - 1.0) * 0.34 * chestBand +
+        (uWaistScale    - 1.0) * 0.42 * waistBand +
+        (uHipScale      - 1.0) * 0.40 * hipBand
+      ),
+      0.80,
+      1.24
+    );
+
+    float xNew = cx + mix(dx, dx / widthFactor, centerMask * 0.86);
+
+    // Subtle outer-sleeve vertical calibration outside torso core between shoulder and waist
+    float armMask = smoothstep(poseAtY.y * 0.56, poseAtY.y * 0.96, abs(dx)) *
+      exp(-pow((v - (uPoseCurr0.z + uPoseCurr2.z) * 0.5) / 0.13, 2.0)) *
+      headProtect;
+    float vFinal = clamp(v - (uSleeveScale - 1.0) * 0.028 * armMask, 0.002, 0.998);
+
+    return vec2(clamp(xNew, 0.002, 0.998), vFinal);
+  }
+
+  // Remove tiny leftover pale stone plinth scraps right around dark shoe soles so shoes sit directly on the scene floor
+  vec4 cleanShoePlinthResidual(vec4 s, vec2 uv) {
+    if (uShoesAreLight > 0.5 || uv.y > 0.126 || s.a < 0.01) return s;
+    float lum = luma(s.rgb);
+    float mx = max(s.r, max(s.g, s.b));
+    float mn = min(s.r, min(s.g, s.b));
+    float sat = mx > 0.001 ? (mx - mn) / mx : 0.0;
+    // Exclude human ankle skin (warm red-over-blue chroma) while catching neutral pale stone/plinth scraps
+    float isWarmSkin = smoothstep(0.09, 0.16, s.r - s.b) * smoothstep(0.50, 0.72, s.r);
+    float paleStone = smoothstep(0.49, 0.62, lum) * (1.0 - smoothstep(0.18, 0.30, sat)) * (1.0 - isWarmSkin);
+    float soleBand = 1.0 - smoothstep(0.104, 0.126, uv.y);
+    float dropA = paleStone * soleBand;
+    return vec4(s.rgb, s.a * (1.0 - dropA));
   }
 
   // Helper returning premultiplied-safe RGBA from native cutout OR fallback matte texture
@@ -282,36 +481,224 @@ const FRAGMENT_SHADER = `
     }
     vec4 s = texture2D(colorTex, uv);
     float a = nativeAlpha > 0.5 ? s.a : texture2D(maskTex, uv).r;
-    return vec4(s.rgb, clamp(a, 0.0, 1.0));
+    return cleanShoePlinthResidual(vec4(s.rgb, clamp(a, 0.0, 1.0)), uv);
   }
 
-  // Distortion-free projective turntable foreground sampler:
-  // Uses exact collinearity-preserving 3x3 perspective matrix + cosine-eased premultiplied handoffs
-  vec4 sampleTurntableSubject(vec2 uv) {
-    vec4 curr = sampleSubjectTex(uTexCurr, uMaskCurr, uv, uUseNativeAlpha);
+  // Wide-angle boundary anti-jitter sampler:
+  // Leaves interior garment weave 100% untouched (zero blur!), and only stabilizes
+  // semi-transparent silhouette boundary pixels (0.03 < a < 0.97) during active turns.
+  vec4 sampleStabilizedSubjectTex(
+    sampler2D colorTex,
+    sampler2D maskTex,
+    vec2 uv,
+    float nativeAlpha,
+    float stab
+  ) {
+    vec4 c = sampleSubjectTex(colorTex, maskTex, uv, nativeAlpha);
+    if (stab <= 0.015) return c;
+    float edgeMask = smoothstep(0.02, 0.22, c.a) * (1.0 - smoothstep(0.76, 0.97, c.a));
+    if (edgeMask <= 0.01) return c;
 
-    // 1. Silky cosine-eased frame glide when stepping or jumping between studio anchors
+    vec2 px = vec2(1.0 / max(480.0, uResolution.x), 1.0 / max(640.0, uResolution.y)) * (0.95 + stab * 0.65);
+    vec4 l = sampleSubjectTex(colorTex, maskTex, uv - vec2(px.x, 0.0), nativeAlpha);
+    vec4 r = sampleSubjectTex(colorTex, maskTex, uv + vec2(px.x, 0.0), nativeAlpha);
+    vec4 t = sampleSubjectTex(colorTex, maskTex, uv + vec2(0.0, px.y * 0.75), nativeAlpha);
+    vec4 b = sampleSubjectTex(colorTex, maskTex, uv - vec2(0.0, px.y * 0.75), nativeAlpha);
+
+    vec3 premulAvg = (c.rgb * c.a * 2.4 + l.rgb * l.a + r.rgb * r.a + t.rgb * t.a * 0.8 + b.rgb * b.a * 0.8) / 6.0;
+    float aAvg = (c.a * 2.4 + l.a + r.a + t.a * 0.8 + b.a * 0.8) / 6.0;
+    vec3 stabRgb = aAvg > 0.002 ? premulAvg / aAvg : c.rgb;
+    float blendAmt = stab * edgeMask * 0.62;
+    return vec4(mix(c.rgb, stabRgb, blendAmt), mix(c.a, aAvg, blendAmt));
+  }
+
+  // Adaptive pose-keypoint turntable foreground sampler:
+  // Morphs source/target silhouettes onto a shared interpolated pose skeleton during wide turns
+  // and applies edge-only anti-jitter stabilization for butter-smooth multi-angle rotation.
+  vec4 sampleTurntableSubject(vec2 uv) {
+    float stab = uTurnStability;
+    vec4 curr = sampleStabilizedSubjectTex(uTexCurr, uMaskCurr, uv, uUseNativeAlpha, stab * 0.65);
+
+    // 1. Silky cosine-eased frame glide with pose-keypoint silhouette alignment on angle jumps
     if (uHasAngles > 0.5 && uAngleFade < 0.998) {
       float fEase = 0.5 - 0.5 * cos(clamp(uAngleFade, 0.0, 1.0) * 3.14159265);
-      vec4 fromS = sampleSubjectTex(uTexFadeFrom, uMaskFadeFrom, uv, uUseNativeAlpha);
-      vec3 premul = mix(fromS.rgb * fromS.a, curr.rgb * curr.a, fEase);
-      float mixA = mix(fromS.a, curr.a, fEase);
-      curr = vec4(mixA > 0.001 ? premul / mixA : curr.rgb, mixA);
+      vec4 m0 = mix(uPoseFrom0, uPoseCurr0, fEase);
+      vec4 m1 = mix(uPoseFrom1, uPoseCurr1, fEase);
+      vec4 m2 = mix(uPoseFrom2, uPoseCurr2, fEase);
+      vec4 m3 = mix(uPoseFrom3, uPoseCurr3, fEase);
+      vec4 m4 = mix(uPoseFrom4, uPoseCurr4, fEase);
+
+      float alignW = max(0.35, uWarpAlignWeight);
+      vec2 uvFrom = warpPoseToTarget(
+        uv,
+        uPoseFrom0, uPoseFrom1, uPoseFrom2, uPoseFrom3, uPoseFrom4,
+        m0, m1, m2, m3, m4,
+        alignW * (1.0 - fEase * 0.35)
+      );
+      vec2 uvTo = warpPoseToTarget(
+        uv,
+        uPoseCurr0, uPoseCurr1, uPoseCurr2, uPoseCurr3, uPoseCurr4,
+        m0, m1, m2, m3, m4,
+        alignW * (0.35 + (1.0 - fEase) * 0.65)
+      );
+
+      vec4 fromS = sampleStabilizedSubjectTex(uTexFadeFrom, uMaskCurr, uvFrom, 1.0, stab);
+      vec4 toS = sampleStabilizedSubjectTex(uTexCurr, uMaskCurr, uvTo, uUseNativeAlpha, stab);
+      vec3 premul = mix(fromS.rgb * fromS.a, toS.rgb * toS.a, fEase);
+      float mixA = mix(fromS.a, toS.a, fEase);
+      curr = vec4(mixA > 0.001 ? premul / mixA : toS.rgb, mixA);
     }
 
-    // 2. Active-drag brief seam crossfade with gentle tangential glide (premultiplied alpha)
+    // 2. Active-drag seam crossfade with pose-keypoint correspondence warp (eliminates edge tremor)
     if (uHasAngles > 0.5 && uHandoffMix > 0.002) {
-      float glide = 0.0055 * uHandoffDir;
-      vec2 uvA = clamp(uv + vec2(glide * uHandoffMix, 0.0), vec2(0.002), vec2(0.998));
-      vec2 uvB = clamp(uv - vec2(glide * (1.0 - uHandoffMix), 0.0), vec2(0.002), vec2(0.998));
-      vec4 sA = sampleSubjectTex(uTexCurr, uMaskCurr, uvA, uUseNativeAlpha);
-      vec4 sB = sampleSubjectTex(uTexAdj, uMaskAdj, uvB, uUseNativeAlpha);
-      vec3 premul = mix(sA.rgb * sA.a, sB.rgb * sB.a, uHandoffMix);
-      float mixA = mix(sA.a, sB.a, uHandoffMix);
+      float m = clamp(uHandoffMix, 0.0, 1.0);
+      vec4 mid0 = mix(uPoseCurr0, uPoseAdj0, m);
+      vec4 mid1 = mix(uPoseCurr1, uPoseAdj1, m);
+      vec4 mid2 = mix(uPoseCurr2, uPoseAdj2, m);
+      vec4 mid3 = mix(uPoseCurr3, uPoseAdj3, m);
+      vec4 mid4 = mix(uPoseCurr4, uPoseAdj4, m);
+
+      float alignW = max(0.45, uWarpAlignWeight);
+      float microGlide = 0.0028 * uHandoffDir;
+      vec2 uvA = warpPoseToTarget(
+        clamp(uv + vec2(microGlide * m, 0.0), vec2(0.002), vec2(0.998)),
+        uPoseCurr0, uPoseCurr1, uPoseCurr2, uPoseCurr3, uPoseCurr4,
+        mid0, mid1, mid2, mid3, mid4,
+        alignW
+      );
+      vec2 uvB = warpPoseToTarget(
+        clamp(uv - vec2(microGlide * (1.0 - m), 0.0), vec2(0.002), vec2(0.998)),
+        uPoseAdj0, uPoseAdj1, uPoseAdj2, uPoseAdj3, uPoseAdj4,
+        mid0, mid1, mid2, mid3, mid4,
+        alignW
+      );
+
+      vec4 sA = sampleStabilizedSubjectTex(uTexCurr, uMaskCurr, uvA, uUseNativeAlpha, stab);
+      vec4 sB = sampleStabilizedSubjectTex(uTexAdj, uMaskCurr, uvB, 1.0, stab);
+      vec3 premul = mix(sA.rgb * sA.a, sB.rgb * sB.a, m);
+      float mixA = mix(sA.a, sB.a, m);
       curr = vec4(mixA > 0.001 ? premul / mixA : sA.rgb, mixA);
     }
 
     return curr;
+  }
+
+  // Helper sampling native RGBA studio cutout texture (all built-in studio cutouts have precomputed alpha)
+  vec4 sampleNativeCutoutTex(sampler2D colorTex, vec2 uv) {
+    if (uv.x < 0.002 || uv.x > 0.998 || uv.y < 0.002 || uv.y > 0.998) {
+      return vec4(0.0);
+    }
+    vec4 s = texture2D(colorTex, uv);
+    return cleanShoePlinthResidual(vec4(s.rgb, clamp(s.a, 0.0, 1.0)), uv);
+  }
+
+  // Independent Upper-Body + Lower-Body real-photo garment splicing:
+  // Keeps the user's worn upper garment (and hanging sleeves/hands) intact above the tailored hem seam
+  // while cleanly compositing the user's chosen lower garment/dress photo below with natural 3D hem shadow.
+  vec4 spliceLowerGarmentWith(
+    vec4 upperSample,
+    vec2 uv,
+    sampler2D texLower,
+    float hasLower,
+    vec4 lowerAlign,
+    vec4 spliceParams
+  ) {
+    if (hasLower < 0.5) return upperSample;
+
+    vec2 lowerUv = vec2(
+      lowerAlign.y + (uv.x - lowerAlign.x) * lowerAlign.z,
+      uv.y + lowerAlign.w
+    );
+    vec4 lowerSample = sampleNativeCutoutTex(texLower, lowerUv);
+
+    float dxUpper = abs(uv.x - lowerAlign.x);
+    float spliceY = spliceParams.x;
+    float sleeveDrop = spliceParams.y;
+    float centerOpenW = spliceParams.z;
+    float waistY = spliceParams.w;
+
+    // Curve seam downward along outer arm/wrist columns so upper sleeves & hands drape over the lower garment
+    float outerSleeveCurve = smoothstep(0.088, 0.148, dxUpper) * sleeveDrop;
+    float localSeamY = spliceY - outerSleeveCurve;
+
+    float belowMainHem = 1.0 - smoothstep(localSeamY - 0.011, localSeamY + 0.011, uv.y);
+
+    // Open-front vertical slit for open blazers & open long coats so the new skirt/denim/dress peeks inside
+    float inCenterSlit = 0.0;
+    if (centerOpenW > 0.005) {
+      float slitX = 1.0 - smoothstep(centerOpenW - 0.011, centerOpenW + 0.011, dxUpper);
+      float slitY = (1.0 - smoothstep(waistY - 0.014, waistY + 0.012, uv.y)) *
+        smoothstep(localSeamY - 0.014, localSeamY + 0.014, uv.y);
+      inCenterSlit = slitX * slitY;
+    }
+
+    float useLower = clamp(max(belowMainHem, inCenterSlit), 0.0, 1.0);
+    if (useLower <= 0.002) return upperSample;
+
+    // Subtle 3D cast hem AO shadow directly underneath the upper garment hem onto the lower garment
+    float distBelowHem = max(0.0, localSeamY - uv.y);
+    float hemAO = 1.0 - exp(-distBelowHem * 52.0) * 0.085 * upperSample.a * belowMainHem;
+
+    vec3 premulU = upperSample.rgb * upperSample.a;
+    vec3 premulL = (lowerSample.rgb * hemAO) * lowerSample.a;
+    float compA = mix(upperSample.a, lowerSample.a, useLower);
+    vec3 compPremul = mix(premulU, premulL, useLower);
+    vec3 compRgb = compA > 0.002 ? clamp(compPremul / compA, 0.0, 1.0) : upperSample.rgb;
+    return vec4(compRgb, compA);
+  }
+
+  // Independent 3rd-Layer Real-Photo Shoes compositing strictly below ankle/cuff seam
+  vec4 spliceShoesLayerWith(
+    vec4 bodySample,
+    vec2 uv,
+    sampler2D texShoes,
+    float hasShoes,
+    vec4 shoesAlign
+  ) {
+    if (hasShoes < 0.5) return bodySample;
+    float shoeSeamY = shoesAlign.z;
+    float useShoes = 1.0 - smoothstep(shoeSeamY - 0.009, shoeSeamY + 0.009, uv.y);
+    if (useShoes <= 0.002) return bodySample;
+
+    vec2 shoeUv = vec2(
+      shoesAlign.y + (uv.x - shoesAlign.x),
+      uv.y + shoesAlign.w
+    );
+    vec4 shoeSample = sampleNativeCutoutTex(texShoes, shoeUv);
+
+    // Subtle trouser-hem / ankle cast AO right below the splice seam
+    float distBelowSeam = max(0.0, shoeSeamY - uv.y);
+    float cuffAO = 1.0 - exp(-distBelowSeam * 85.0) * 0.075 * bodySample.a;
+
+    vec3 premulB = bodySample.rgb * bodySample.a;
+    vec3 premulS = (shoeSample.rgb * cuffAO) * shoeSample.a;
+    float compA = mix(bodySample.a, shoeSample.a, useShoes);
+    vec3 compPremul = mix(premulB, premulS, useShoes);
+    vec3 compRgb = compA > 0.002 ? clamp(compPremul / compA, 0.0, 1.0) : bodySample.rgb;
+    return vec4(compRgb, compA);
+  }
+
+  // Ultra-fast 1-tap foot alpha helper for real-time floor contact shadows (avoids heavy 3-layer inlining)
+  float sampleFootShadowAlpha(vec2 uv) {
+    if (uv.x < 0.002 || uv.x > 0.998 || uv.y < 0.002 || uv.y > 0.998) return 0.0;
+    if (uHasShoesLayer > 0.5 && uv.y < uShoesAlign.z + 0.015) {
+      vec2 sUv = clamp(vec2(uShoesAlign.y + (uv.x - uShoesAlign.x), uv.y + uShoesAlign.w), vec2(0.002), vec2(0.998));
+      return cleanShoePlinthResidual(texture2D(uTexShoes, sUv), sUv).a;
+    }
+    if (uHasLowerLayer > 0.5 && uv.y < uSpliceParams.x) {
+      vec2 lUv = clamp(vec2(uLowerAlign.y + (uv.x - uLowerAlign.x) * uLowerAlign.z, uv.y + uLowerAlign.w), vec2(0.002), vec2(0.998));
+      return cleanShoePlinthResidual(texture2D(uTexLower, lUv), lUv).a;
+    }
+    return sampleSubjectTex(uTexCurr, uMaskCurr, uv, uUseNativeAlpha).a;
+  }
+
+  // Lightweight 1-tap surface sampler for Sobel micro-normals & interior clarity (3x faster than full splice)
+  vec4 sampleSurfaceFast(vec2 uv) {
+    if (uHasLowerLayer > 0.5 && uv.y < uSpliceParams.x - 0.01) {
+      vec2 lUv = clamp(vec2(uLowerAlign.y + (uv.x - uLowerAlign.x) * uLowerAlign.z, uv.y + uLowerAlign.w), vec2(0.002), vec2(0.998));
+      return texture2D(uTexLower, lUv);
+    }
+    return sampleSubjectTex(uTexCurr, uMaskCurr, uv, uUseNativeAlpha);
   }
 
   /**
@@ -322,9 +709,58 @@ const FRAGMENT_SHADER = `
    * - Plane 3 (focal plane): Perspective micro-cement floor with distance blur & mood-reactive specular bounce
    * - Plane 4 (z = -0.10, crisp focus): Sculptural round honed-travertine pedestal + real-time shoe contact shadow
    */
+  // Compute isotropic cover-fitted architectural scene UV anchored on the floor pivot
+  // so the room spans edge-to-edge on wide viewports with ZERO stretching and stays 100% FIXED across outfit swaps.
+  vec2 computeScenePlateUv(vec2 baseUv, vec2 midUv, float viewAspect, float pivotY) {
+    float coverR = max(1.0, viewAspect / max(0.35, uImageAspect));
+    vec2 parallax = (midUv - baseUv) * 0.34;
+    vec2 sUv = vec2(
+      0.5 + (baseUv.x - 0.5) / coverR,
+      pivotY + (baseUv.y - pivotY) / coverR
+    ) + parallax;
+    return clamp(sUv, vec2(0.004), vec2(0.996));
+  }
+
+  // Harmonize architectural photograph backdrop smoothly with the active lightingMood & interactive key light
+  vec3 gradeScenePlateForMood(vec3 plateCol, vec2 baseUv, vec2 farUv) {
+    float wDay   = uMoodWeights.x;
+    float wGold  = uMoodWeights.y;
+    float wDark  = uMoodWeights.z;
+    float wTokyo = uMoodWeights.w;
+
+    vec2 lightAnchor = vec2(mix(0.5, uLightPos.x, 0.72), mix(0.62, uLightPos.y, 0.65));
+    float keyWash = exp(-length((farUv - lightAnchor) * vec2(0.95, 0.85)) * 1.15);
+
+    // Daylight: clean true architectural plate + subtle interactive key lift
+    vec3 cDay = plateCol * mix(0.94, 1.07, keyWash);
+
+    // Golden Hour: 3400K diagonal warm afternoon sun wash across the room
+    float diag = (farUv.x * 0.76 + farUv.y * 0.58) * 6.4 + (uLightPos.x - 0.5) * 1.8;
+    float sunBlinds = smoothstep(0.12, 0.88, sin(diag) * 0.5 + 0.5);
+    float sunSweep = smoothstep(-0.08, 0.92, 1.02 - farUv.x * 0.85 + farUv.y * 0.34);
+    vec3 cGold = plateCol * vec3(1.09, 0.97, 0.82) * mix(0.84, 1.14, clamp(keyWash * 0.45 + sunBlinds * sunSweep * 0.58, 0.0, 1.0));
+    cGold += vec3(0.16, 0.09, 0.02) * sunBlinds * sunSweep * 0.25;
+
+    // Runway Dark: moody dimmed gallery with vertical overhead spotlight pool
+    float coneX = mix(0.5, uLightPos.x, 0.46);
+    float coneW = mix(0.20, 0.46, 1.0 - clamp(farUv.y, 0.0, 1.0));
+    float cone = exp(-pow((farUv.x - coneX) / coneW, 2.0)) * smoothstep(0.0, 0.95, farUv.y + 0.12);
+    vec3 cDark = plateCol * vec3(0.32, 0.34, 0.39) * mix(0.45, 1.55, cone);
+
+    // Tokyo Rainy Night: twilight indigo gallery with subtle warm amber left & cyan right ambient wash
+    float leftG = exp(-length((farUv - vec2(0.16, 0.62)) * vec2(1.25, 0.88)) * 1.40);
+    float rightG = exp(-length((farUv - vec2(0.84, 0.58)) * vec2(1.25, 0.88)) * 1.40);
+    vec3 cTokyo = plateCol * vec3(0.26, 0.33, 0.52) * mix(0.75, 1.20, keyWash)
+      + vec3(0.26, 0.13, 0.04) * leftG * 0.72
+      + vec3(0.04, 0.19, 0.30) * rightG * 0.76;
+
+    return clamp(cDay * wDay + cGold * wGold + cDark * wDark + cTokyo * wTokyo, 0.0, 1.0);
+  }
+
   vec3 renderImmersiveStudioBackdrop(
     vec2 baseUv,
     vec2 fgUv,
+    float viewAspect,
     float subjectAlpha
   ) {
     float wDay   = uMoodWeights.x;
@@ -333,184 +769,206 @@ const FRAGMENT_SHADER = `
     float wTokyo = uMoodWeights.w;
     float darkFactor = clamp(wDark + wTokyo, 0.0, 1.0);
 
-    // True projective 3x3 depth-plane UVs (far bokeh plane orbits faster than mid plaster wall!)
     vec2 midUv = applyProjectiveMat(uMidPerspMat, baseUv);
     vec2 farUv = applyProjectiveMat(uFarPerspMat, baseUv);
 
-    // Subtle studio floor horizon (stationary room architecture — person turns on plinth, wall never slides sideways)
-    float floorY = 0.190 - uPitch * 0.012;
-    // Soft optical depth-of-field cyclorama cove transition (seamless curved studio wall-to-floor sweep)
-    float isWall = smoothstep(floorY - 0.014, floorY + 0.014, baseUv.y);
+    // Smooth crossfade factor between photographic architectural scene and procedural cyclorama
+    float sEase = uSceneMix * uSceneMix * (3.0 - 2.0 * uSceneMix);
+    float photoBlend = mix(uHasScenePrev, uHasSceneCurr, sEase);
 
-    // Soft defocused mineral limewash plaster texture anchored to stationary studio room
-    float plasterSoftA = valueNoise(midUv * vec2(4.2, 5.6));
-    float plasterSoftB = valueNoise(midUv * vec2(11.0, 14.5));
-    float plasterGrain = (plasterSoftA - 0.5) * 0.022 + (plasterSoftB - 0.5) * 0.007;
+    // 1. Procedural Seamless Cyclorama (used directly for 'pure-cyclorama' or smoothly crossfading)
+    vec3 procRoomCol = vec3(0.85, 0.83, 0.80);
+    if (photoBlend < 0.995) {
+      float floorY = 0.190 - uPitch * 0.012;
+      float isWall = smoothstep(floorY - 0.014, floorY + 0.014, baseUv.y);
+      float plasterSoftA = valueNoise(midUv * vec2(4.2, 5.6));
+      float plasterSoftB = valueNoise(midUv * vec2(11.0, 14.5));
+      float plasterGrain = (plasterSoftA - 0.5) * 0.022 + (plasterSoftB - 0.5) * 0.007;
 
-    // Seamless cylindrical studio cyclorama dome falloff (ZERO hard vertical wall seams sliding across frame!)
-    float cycCurve = 1.0 - smoothstep(0.28, 0.96, abs(baseUv.x - 0.5) * 1.48) * 0.16;
-    float alcoveGlow = exp(-length((baseUv - vec2(0.5, 0.54)) * vec2(1.42, 0.96)) * 1.35);
+      float cycCurve = 1.0 - smoothstep(0.28, 0.96, abs(baseUv.x - 0.5) * 1.48) * 0.16;
+      float alcoveGlow = exp(-length((baseUv - vec2(0.5, 0.54)) * vec2(1.42, 0.96)) * 1.35);
 
-    // Interactive key-light radial gradient across the seamless studio cove
-    vec2 lightAnchor = vec2(mix(0.5, uLightPos.x, 0.78), mix(0.62, uLightPos.y, 0.72));
-    float keyDist = length((farUv - lightAnchor) * vec2(1.04, 0.86));
-    float keyWash = exp(-keyDist * 1.15);
-    float topGrad = smoothstep(0.08, 0.96, midUv.y);
-    float wallVignette = cycCurve;
+      vec2 lightAnchor = vec2(mix(0.5, uLightPos.x, 0.78), mix(0.62, uLightPos.y, 0.72));
+      float keyDist = length((farUv - lightAnchor) * vec2(1.04, 0.86));
+      float keyWash = exp(-keyDist * 1.15);
+      float topGrad = smoothstep(0.08, 0.96, midUv.y);
+      float baseboardAO = 1.0 - exp(-max(0.0, baseUv.y - floorY) * 34.0) * 0.085;
+      float topShadow = 1.0 - smoothstep(0.86, 1.02, baseUv.y) * 0.085;
 
-    // Soft cyclorama cove floor shadow & upper ceiling vignette
-    float baseboardAO = 1.0 - exp(-max(0.0, baseUv.y - floorY) * 34.0) * 0.085;
-    float topShadow = 1.0 - smoothstep(0.86, 1.02, baseUv.y) * 0.085;
+      float dayWindowBloom = exp(-length((farUv - vec2(0.14, 0.68)) * vec2(1.35, 0.78)) * 1.45);
+      float dayBokehSoft =
+        bokehDisc(farUv, vec2(0.18, 0.74), 0.14, 0.65) * 0.45 +
+        bokehDisc(farUv, vec2(0.82, 0.66), 0.12, 0.70) * 0.25;
+      vec3 wallDay = mix(vec3(0.838, 0.820, 0.790), vec3(0.935, 0.920, 0.892), clamp(keyWash * 0.56 + topGrad * 0.22 + dayWindowBloom * 0.30 + alcoveGlow * 0.16, 0.0, 1.0));
+      wallDay += vec3(0.99, 0.97, 0.94) * (dayBokehSoft * 0.055);
+      vec3 floorDay = mix(vec3(0.778, 0.758, 0.726), vec3(0.862, 0.844, 0.814), smoothstep(floorY, 0.0, baseUv.y) * 0.75 + keyWash * 0.25);
+      vec3 plinthTopDay = vec3(0.898, 0.878, 0.844);
+      vec3 plinthSideDay = vec3(0.788, 0.766, 0.728);
 
-    // --- 4 Continuous Mood Atmospheres (computed cleanly & smoothly blended via uMoodWeights) ---
+      float diag = (farUv.x * 0.76 + farUv.y * 0.58) * 6.8 + (uLightPos.x - 0.5) * 1.9;
+      float softBlinds = smoothstep(0.08, 0.92, sin(diag) * 0.5 + 0.5);
+      float sunSweep = smoothstep(-0.05, 0.95, 1.02 - farUv.x * 0.88 + farUv.y * 0.36);
+      float goldBokeh =
+        bokehDisc(farUv, vec2(0.20 + sin(uTime * 0.18) * 0.008, 0.76), 0.13, 0.62) * 0.65 +
+        bokehDisc(farUv, vec2(0.32, 0.60 + cos(uTime * 0.15) * 0.007), 0.085, 0.58) * 0.52 +
+        bokehDisc(farUv, vec2(0.79, 0.72), 0.11, 0.68) * 0.38;
+      vec3 wallGold = mix(vec3(0.685, 0.590, 0.495), vec3(0.955, 0.835, 0.665), clamp(keyWash * 0.46 + softBlinds * sunSweep * 0.50 + alcoveGlow * 0.12, 0.0, 1.0));
+      wallGold += vec3(1.0, 0.84, 0.54) * (goldBokeh * 0.16);
+      vec3 floorGold = mix(vec3(0.625, 0.542, 0.455), vec3(0.845, 0.730, 0.590), smoothstep(floorY, 0.0, baseUv.y) * (0.55 + softBlinds * 0.45));
+      vec3 plinthTopGold = vec3(0.902, 0.812, 0.692);
+      vec3 plinthSideGold = vec3(0.715, 0.622, 0.518);
 
-    // 0) Daylight Salon — Parisian north-facing seamless cyclorama atelier with frosted soft skylight bloom
-    float dayWindowBloom = exp(-length((farUv - vec2(0.14, 0.68)) * vec2(1.35, 0.78)) * 1.45);
-    float dayBokehSoft =
-      bokehDisc(farUv, vec2(0.18, 0.74), 0.14, 0.65) * 0.45 +
-      bokehDisc(farUv, vec2(0.82, 0.66), 0.12, 0.70) * 0.25;
-    vec3 wallDay = mix(vec3(0.838, 0.820, 0.790), vec3(0.935, 0.920, 0.892), clamp(keyWash * 0.56 + topGrad * 0.22 + dayWindowBloom * 0.30 + alcoveGlow * 0.16, 0.0, 1.0));
-    wallDay += vec3(0.99, 0.97, 0.94) * (dayBokehSoft * 0.055);
-    vec3 floorDay = mix(vec3(0.778, 0.758, 0.726), vec3(0.862, 0.844, 0.814), smoothstep(floorY, 0.0, baseUv.y) * 0.75 + keyWash * 0.25);
-    vec3 plinthTopDay = vec3(0.898, 0.878, 0.844);
-    vec3 plinthSideDay = vec3(0.788, 0.766, 0.728);
+      float coneX = mix(0.5, uLightPos.x, 0.48);
+      float coneWidth = mix(0.18, 0.44, 1.0 - farUv.y);
+      float cone = exp(-pow((farUv.x - coneX) / coneWidth, 2.0)) * smoothstep(0.02, 0.96, farUv.y + 0.12);
+      float darkHaze = exp(-length((midUv - vec2(0.5, 0.56)) * vec2(1.45, 1.05)) * 1.65);
+      float darkBokeh =
+        bokehDisc(farUv, vec2(0.15, 0.72), 0.068, 0.48) * 0.65 +
+        bokehDisc(farUv, vec2(0.24, 0.64), 0.046, 0.44) * 0.48 +
+        bokehDisc(farUv, vec2(0.83, 0.75), 0.072, 0.52) * 0.62 +
+        bokehDisc(farUv, vec2(0.75, 0.61), 0.042, 0.46) * 0.42;
+      vec3 wallDark = mix(vec3(0.052, 0.058, 0.074), vec3(0.215, 0.228, 0.262), clamp(cone * 0.78 + darkHaze * 0.28 + keyWash * 0.18, 0.0, 1.0));
+      wallDark += vec3(0.95, 0.86, 0.72) * darkBokeh * 0.14;
+      vec3 floorDark = mix(vec3(0.044, 0.049, 0.062), vec3(0.158, 0.166, 0.190), exp(-pow((baseUv.x - coneX) / 0.34, 2.0)) * (0.65 + smoothstep(floorY, 0.0, baseUv.y) * 0.35));
+      vec3 plinthTopDark = vec3(0.258, 0.256, 0.262);
+      vec3 plinthSideDark = vec3(0.118, 0.122, 0.138);
 
-    // 1) Golden Hour — 3400K sunset atelier with optically blurred sunbeams & warm floating bokeh
-    float diag = (farUv.x * 0.76 + farUv.y * 0.58) * 6.8 + (uLightPos.x - 0.5) * 1.9;
-    float softBlinds = smoothstep(0.08, 0.92, sin(diag) * 0.5 + 0.5);
-    float sunSweep = smoothstep(-0.05, 0.95, 1.02 - farUv.x * 0.88 + farUv.y * 0.36);
-    float goldBokeh =
-      bokehDisc(farUv, vec2(0.20 + sin(uTime * 0.18) * 0.008, 0.76), 0.13, 0.62) * 0.65 +
-      bokehDisc(farUv, vec2(0.32, 0.60 + cos(uTime * 0.15) * 0.007), 0.085, 0.58) * 0.52 +
-      bokehDisc(farUv, vec2(0.79, 0.72), 0.11, 0.68) * 0.38;
-    vec3 wallGold = mix(vec3(0.685, 0.590, 0.495), vec3(0.955, 0.835, 0.665), clamp(keyWash * 0.46 + softBlinds * sunSweep * 0.50 + alcoveGlow * 0.12, 0.0, 1.0));
-    wallGold += vec3(1.0, 0.84, 0.54) * (goldBokeh * 0.16);
-    vec3 floorGold = mix(vec3(0.625, 0.542, 0.455), vec3(0.845, 0.730, 0.590), smoothstep(floorY, 0.0, baseUv.y) * (0.55 + softBlinds * 0.45));
-    vec3 plinthTopGold = vec3(0.902, 0.812, 0.692);
-    vec3 plinthSideGold = vec3(0.715, 0.622, 0.518);
+      float leftGlow = exp(-length((farUv - vec2(0.15, 0.62)) * vec2(1.22, 0.85)) * 1.38);
+      float rightGlow = exp(-length((farUv - vec2(0.85, 0.58)) * vec2(1.22, 0.85)) * 1.38);
+      float tokyoAmberBokeh =
+        bokehDisc(farUv, vec2(0.14, 0.74 + sin(uTime * 0.22) * 0.006), 0.078, 0.42) * 0.90 +
+        bokehDisc(farUv, vec2(0.26, 0.58), 0.052, 0.38) * 0.75 +
+        bokehDisc(midUv, vec2(0.20, 0.42), 0.044, 0.46) * 0.58 +
+        bokehDisc(farUv, vec2(0.35, 0.79), 0.036, 0.40) * 0.52;
+      float tokyoCyanBokeh =
+        bokehDisc(farUv, vec2(0.85, 0.70 + cos(uTime * 0.20) * 0.006), 0.084, 0.44) * 0.92 +
+        bokehDisc(farUv, vec2(0.74, 0.54), 0.054, 0.38) * 0.76 +
+        bokehDisc(midUv, vec2(0.81, 0.39), 0.048, 0.46) * 0.60 +
+        bokehDisc(farUv, vec2(0.67, 0.77), 0.038, 0.40) * 0.50;
+      vec3 wallTokyo = mix(vec3(0.058, 0.082, 0.142), vec3(0.115, 0.150, 0.235), topGrad * 0.55 + keyWash * 0.35)
+        + vec3(0.32, 0.16, 0.06) * leftGlow * 0.88
+        + vec3(0.05, 0.22, 0.34) * rightGlow * 0.92
+        + vec3(1.0, 0.66, 0.32) * tokyoAmberBokeh * 0.34
+        + vec3(0.26, 0.82, 1.0) * tokyoCyanBokeh * 0.34;
+      vec3 floorTokyo = vec3(0.052, 0.070, 0.118)
+        + vec3(0.20, 0.11, 0.05) * exp(-pow((baseUv.x - 0.24) / 0.30, 2.0)) * 0.52
+        + vec3(0.05, 0.16, 0.25) * exp(-pow((baseUv.x - 0.76) / 0.30, 2.0)) * 0.52;
+      vec3 plinthTopTokyo = vec3(0.210, 0.238, 0.302);
+      vec3 plinthSideTokyo = vec3(0.105, 0.125, 0.180);
 
-    // 2) Runway Dark — Milan obsidian gallery with volumetric overhead cone + soft backstage tungsten bokeh
-    float coneX = mix(0.5, uLightPos.x, 0.48);
-    float coneWidth = mix(0.18, 0.44, 1.0 - farUv.y);
-    float cone = exp(-pow((farUv.x - coneX) / coneWidth, 2.0)) * smoothstep(0.02, 0.96, farUv.y + 0.12);
-    float darkHaze = exp(-length((midUv - vec2(0.5, 0.56)) * vec2(1.45, 1.05)) * 1.65);
-    float darkBokeh =
-      bokehDisc(farUv, vec2(0.15, 0.72), 0.068, 0.48) * 0.65 +
-      bokehDisc(farUv, vec2(0.24, 0.64), 0.046, 0.44) * 0.48 +
-      bokehDisc(farUv, vec2(0.83, 0.75), 0.072, 0.52) * 0.62 +
-      bokehDisc(farUv, vec2(0.75, 0.61), 0.042, 0.46) * 0.42;
-    vec3 wallDark = mix(vec3(0.052, 0.058, 0.074), vec3(0.215, 0.228, 0.262), clamp(cone * 0.78 + darkHaze * 0.28 + keyWash * 0.18, 0.0, 1.0));
-    wallDark += vec3(0.95, 0.86, 0.72) * darkBokeh * 0.14;
-    vec3 floorDark = mix(vec3(0.044, 0.049, 0.062), vec3(0.158, 0.166, 0.190), exp(-pow((baseUv.x - coneX) / 0.34, 2.0)) * (0.65 + smoothstep(floorY, 0.0, baseUv.y) * 0.35));
-    vec3 plinthTopDark = vec3(0.258, 0.256, 0.262);
-    vec3 plinthSideDark = vec3(0.118, 0.122, 0.138);
+      vec3 wallBase = wallDay * wDay + wallGold * wGold + wallDark * wDark + wallTokyo * wTokyo;
+      vec3 floorBase = floorDay * wDay + floorGold * wGold + floorDark * wDark + floorTokyo * wTokyo;
+      vec3 plinthTopBase = plinthTopDay * wDay + plinthTopGold * wGold + plinthTopDark * wDark + plinthTopTokyo * wTokyo;
+      vec3 plinthSideBase = plinthSideDay * wDay + plinthSideGold * wGold + plinthSideDark * wDark + plinthSideTokyo * wTokyo;
 
-    // 3) Tokyo Rainy Night — Twilight indigo glass gallery with lush multi-depth amber & cyan f/1.8 bokeh
-    float leftGlow = exp(-length((farUv - vec2(0.15, 0.62)) * vec2(1.22, 0.85)) * 1.38);
-    float rightGlow = exp(-length((farUv - vec2(0.85, 0.58)) * vec2(1.22, 0.85)) * 1.38);
-    float tokyoAmberBokeh =
-      bokehDisc(farUv, vec2(0.14, 0.74 + sin(uTime * 0.22) * 0.006), 0.078, 0.42) * 0.90 +
-      bokehDisc(farUv, vec2(0.26, 0.58), 0.052, 0.38) * 0.75 +
-      bokehDisc(midUv, vec2(0.20, 0.42), 0.044, 0.46) * 0.58 +
-      bokehDisc(farUv, vec2(0.35, 0.79), 0.036, 0.40) * 0.52;
-    float tokyoCyanBokeh =
-      bokehDisc(farUv, vec2(0.85, 0.70 + cos(uTime * 0.20) * 0.006), 0.084, 0.44) * 0.92 +
-      bokehDisc(farUv, vec2(0.74, 0.54), 0.054, 0.38) * 0.76 +
-      bokehDisc(midUv, vec2(0.81, 0.39), 0.048, 0.46) * 0.60 +
-      bokehDisc(farUv, vec2(0.67, 0.77), 0.038, 0.40) * 0.50;
-    vec3 wallTokyo = mix(vec3(0.058, 0.082, 0.142), vec3(0.115, 0.150, 0.235), topGrad * 0.55 + keyWash * 0.35)
-      + vec3(0.32, 0.16, 0.06) * leftGlow * 0.88
-      + vec3(0.05, 0.22, 0.34) * rightGlow * 0.92
-      + vec3(1.0, 0.66, 0.32) * tokyoAmberBokeh * 0.34
-      + vec3(0.26, 0.82, 1.0) * tokyoCyanBokeh * 0.34;
-    vec3 floorTokyo = vec3(0.052, 0.070, 0.118)
-      + vec3(0.20, 0.11, 0.05) * exp(-pow((baseUv.x - 0.24) / 0.30, 2.0)) * 0.52
-      + vec3(0.05, 0.16, 0.25) * exp(-pow((baseUv.x - 0.76) / 0.30, 2.0)) * 0.52;
-    vec3 plinthTopTokyo = vec3(0.210, 0.238, 0.302);
-    vec3 plinthSideTokyo = vec3(0.105, 0.125, 0.180);
+      vec3 wallCol = (wallBase + plasterGrain) * cycCurve * baseboardAO * topShadow;
+      float depthMist = exp(-length((baseUv - vec2(0.5, 0.55)) * vec2(1.65, 1.10)) * 1.85);
+      vec3 mistTint = vec3(0.98, 0.96, 0.93) * wDay
+        + vec3(1.0, 0.87, 0.68) * wGold
+        + vec3(0.28, 0.31, 0.38) * wDark
+        + vec3(0.20, 0.34, 0.50) * wTokyo;
+      wallCol = mix(wallCol, mistTint, depthMist * mix(0.075, 0.14, darkFactor));
 
-    // Smooth continuous blend across all 4 lighting moods!
-    vec3 wallBase = wallDay * wDay + wallGold * wGold + wallDark * wDark + wallTokyo * wTokyo;
-    vec3 floorBase = floorDay * wDay + floorGold * wGold + floorDark * wDark + floorTokyo * wTokyo;
-    vec3 plinthTopBase = plinthTopDay * wDay + plinthTopGold * wGold + plinthTopDark * wDark + plinthTopTokyo * wTokyo;
-    vec3 plinthSideBase = plinthSideDay * wDay + plinthSideGold * wGold + plinthSideDark * wDark + plinthSideTokyo * wTokyo;
+      float floorCrease = 1.0 - exp(-max(0.0, floorY - baseUv.y) * 44.0) * 0.14;
+      float floorDistFade = smoothstep(0.0, floorY, baseUv.y);
+      float floorSpecPool = exp(-pow((baseUv.x - mix(0.5, uLightPos.x, 0.55)) / 0.30, 2.0)) * (1.0 - floorDistFade * 0.45);
+      vec3 floorCol = (floorBase + plasterGrain * (0.68 - floorDistFade * 0.28)) * floorCrease;
+      floorCol += mistTint * floorSpecPool * mix(0.035, 0.085, darkFactor);
 
-    vec3 wallCol = (wallBase + plasterGrain) * wallVignette * baseboardAO * topShadow;
+      vec2 shadowCenter = vec2(0.5 + (0.5 - uLightPos.x) * 0.14, 0.46);
+      vec2 sd = (baseUv - shadowCenter) / vec2(0.18, 0.36);
+      float wallCastShadow = exp(-dot(sd, sd) * 1.35) * 0.068 * (1.0 - subjectAlpha * 0.5);
+      wallCol *= (1.0 - wallCastShadow);
 
-    // Optical depth-separation subtle studio hair-bounce mist behind model silhouette
-    float depthMist = exp(-length((baseUv - vec2(0.5, 0.55)) * vec2(1.65, 1.10)) * 1.85);
-    vec3 mistTint = vec3(0.98, 0.96, 0.93) * wDay
-      + vec3(1.0, 0.87, 0.68) * wGold
-      + vec3(0.28, 0.31, 0.38) * wDark
-      + vec3(0.20, 0.34, 0.50) * wTokyo;
-    wallCol = mix(wallCol, mistTint, depthMist * mix(0.075, 0.14, darkFactor));
+      procRoomCol = mix(floorCol, wallCol, isWall);
 
-    // Perspective floor with progressive distance softness & subtle specular reflection pool
-    float floorCrease = 1.0 - exp(-max(0.0, floorY - baseUv.y) * 44.0) * 0.14;
-    float floorDistFade = smoothstep(0.0, floorY, baseUv.y);
-    float floorSpecPool = exp(-pow((baseUv.x - mix(0.5, uLightPos.x, 0.55)) / 0.30, 2.0)) * (1.0 - floorDistFade * 0.45);
-    vec3 floorCol = (floorBase + plasterGrain * (0.68 - floorDistFade * 0.28)) * floorCrease;
-    floorCol += mistTint * floorSpecPool * mix(0.035, 0.085, darkFactor);
+      // Sculpted round honed-travertine plinth exclusively for pure-cyclorama mode
+      vec2 plinthCenter = vec2(0.5 - uYaw * 0.008 - uHoverTilt.x * 0.002, 0.096 - uPitch * 0.009);
+      float rx = 0.232;
+      float ry = 0.036 + uPitch * 0.004;
+      float plinthThick = 0.038;
 
-    // Soft out-of-focus ambient shadow cast by model onto gallery wall opposite key light
-    vec2 shadowCenter = vec2(0.5 + (0.5 - uLightPos.x) * 0.14, 0.46);
-    vec2 sd = (baseUv - shadowCenter) / vec2(0.18, 0.36);
-    float wallCastShadow = exp(-dot(sd, sd) * 1.35) * 0.068 * (1.0 - subjectAlpha * 0.5);
-    wallCol *= (1.0 - wallCastShadow);
+      vec2 pShD = (baseUv - (plinthCenter - vec2((uLightPos.x - 0.5) * 0.026, plinthThick + 0.009))) / vec2(rx * 1.14, ry * 1.28);
+      float plinthFloorShadow = exp(-dot(pShD, pShD) * 1.35) * mix(0.21, 0.50, darkFactor);
+      procRoomCol *= (1.0 - plinthFloorShadow * (1.0 - isWall * 0.85));
 
-    vec3 roomCol = mix(floorCol, wallCol, isWall);
+      float travVein = (valueNoise(vec2(baseUv.x * 16.0 - uYaw * 1.15, baseUv.y * 65.0)) - 0.5) * 0.042;
+      vec2 topD = (baseUv - plinthCenter) / vec2(rx, ry);
+      float topDist = length(topD);
+      float inTop = 1.0 - smoothstep(0.975, 1.015, topDist);
 
-    // Sculptural Round Honed Travertine Plinth in crisp focal plane beneath normalized shoes (y ≈ 0.098)
-    vec2 plinthCenter = vec2(0.5 - uYaw * 0.008 - uHoverTilt.x * 0.002, 0.096 - uPitch * 0.009);
-    float rx = 0.232;
-    float ry = 0.036 + uPitch * 0.004;
-    float plinthThick = 0.038;
+      float sideDx = (baseUv.x - plinthCenter.x) / rx;
+      float inSideX = 1.0 - smoothstep(0.985, 1.015, abs(sideDx));
+      float arcTopY = plinthCenter.y - ry * sqrt(max(0.0, 1.0 - clamp(sideDx * sideDx, 0.0, 1.0)));
+      float arcBotY = arcTopY - plinthThick;
+      float inSideY = smoothstep(arcBotY - 0.003, arcBotY + 0.003, baseUv.y) * (1.0 - smoothstep(arcTopY - 0.002, arcTopY + 0.003, baseUv.y));
+      float inSide = inSideX * inSideY * (1.0 - inTop);
 
-    // Grounded ambient shadow cast by plinth onto micro-cement floor
-    vec2 pShD = (baseUv - (plinthCenter - vec2((uLightPos.x - 0.5) * 0.026, plinthThick + 0.009))) / vec2(rx * 1.14, ry * 1.28);
-    float plinthFloorShadow = exp(-dot(pShD, pShD) * 1.35) * mix(0.21, 0.50, darkFactor);
-    roomCol *= (1.0 - plinthFloorShadow * (1.0 - isWall * 0.85));
+      float cylShade = 0.82 + 0.24 * clamp(1.0 - abs(sideDx - (uLightPos.x - 0.5) * 1.35), 0.0, 1.0);
+      vec3 plinthSideCol = (plinthSideBase + travVein * 0.9) * cylShade * mix(0.86, 1.0, smoothstep(arcBotY, arcTopY, baseUv.y));
+      float topBevel = smoothstep(0.86, 0.97, topDist) * (1.0 - smoothstep(0.97, 1.01, topDist)) * 0.055;
+      float topLight = 0.94 + 0.10 * clamp(1.0 - length(baseUv - vec2(uLightPos.x, 0.14)), 0.0, 1.0);
+      vec3 plinthTopCol = (plinthTopBase + travVein) * topLight + vec3(topBevel);
 
-    // Crisp in-focus travertine horizontal stone veining (rotates smoothly with yaw)
-    float travVein = (valueNoise(vec2(baseUv.x * 16.0 - uYaw * 1.15, baseUv.y * 65.0)) - 0.5) * 0.042;
+      if (inTop > 0.01 && fgUv.x > 0.15 && fgUv.x < 0.85) {
+        float lightShiftX = (0.5 - uLightPos.x) * 0.022;
+        float sNear = sampleFootShadowAlpha(clamp(vec2(fgUv.x - lightShiftX * 0.45, fgUv.y + 0.015), vec2(0.002), vec2(0.998)));
+        float sWide = sampleFootShadowAlpha(clamp(vec2(fgUv.x - lightShiftX * 1.35, fgUv.y + 0.036), vec2(0.002), vec2(0.998)));
+        float soleProximity = smoothstep(0.055, 0.115, baseUv.y) * smoothstep(0.145, 0.095, baseUv.y);
+        float shoeCast = clamp(sNear * 0.72 + sWide * 0.38, 0.0, 1.0) * soleProximity;
 
-    vec2 topD = (baseUv - plinthCenter) / vec2(rx, ry);
-    float topDist = length(topD);
-    float inTop = 1.0 - smoothstep(0.975, 1.015, topDist);
+        vec2 shoeAmbD = (baseUv - vec2(plinthCenter.x + lightShiftX * 0.9, plinthCenter.y + 0.004)) / vec2(0.115, 0.020);
+        float ambFoot = exp(-dot(shoeAmbD, shoeAmbD) * 1.55) * 0.45;
+        float totalFootShadow = clamp(max(shoeCast, ambFoot), 0.0, 1.0);
+        plinthTopCol *= (1.0 - totalFootShadow * mix(0.34, 0.58, darkFactor));
+      }
 
-    float sideDx = (baseUv.x - plinthCenter.x) / rx;
-    float inSideX = 1.0 - smoothstep(0.985, 1.015, abs(sideDx));
-    float arcTopY = plinthCenter.y - ry * sqrt(max(0.0, 1.0 - clamp(sideDx * sideDx, 0.0, 1.0)));
-    float arcBotY = arcTopY - plinthThick;
-    float inSideY = smoothstep(arcBotY - 0.003, arcBotY + 0.003, baseUv.y) * (1.0 - smoothstep(arcTopY - 0.002, arcTopY + 0.003, baseUv.y));
-    float inSide = inSideX * inSideY * (1.0 - inTop);
-
-    float cylShade = 0.82 + 0.24 * clamp(1.0 - abs(sideDx - (uLightPos.x - 0.5) * 1.35), 0.0, 1.0);
-    vec3 plinthSideCol = (plinthSideBase + travVein * 0.9) * cylShade * mix(0.86, 1.0, smoothstep(arcBotY, arcTopY, baseUv.y));
-
-    float topBevel = smoothstep(0.86, 0.97, topDist) * (1.0 - smoothstep(0.97, 1.01, topDist)) * 0.055;
-    float topLight = 0.94 + 0.10 * clamp(1.0 - length(baseUv - vec2(uLightPos.x, 0.14)), 0.0, 1.0);
-    vec3 plinthTopCol = (plinthTopBase + travVein) * topLight + vec3(topBevel);
-
-    // Real-time silhouette-projected shoe contact shadow cast onto the travertine plinth top
-    if (inTop > 0.01 && fgUv.x > 0.15 && fgUv.x < 0.85) {
-      float lightShiftX = (0.5 - uLightPos.x) * 0.022;
-      float sNear = sampleSubjectTex(uTexCurr, uMaskCurr, clamp(vec2(fgUv.x - lightShiftX * 0.4, fgUv.y + 0.012), vec2(0.002), vec2(0.998)), uUseNativeAlpha).a;
-      float sMid  = sampleSubjectTex(uTexCurr, uMaskCurr, clamp(vec2(fgUv.x - lightShiftX, fgUv.y + 0.026), vec2(0.002), vec2(0.998)), uUseNativeAlpha).a;
-      float sWide = sampleSubjectTex(uTexCurr, uMaskCurr, clamp(vec2(fgUv.x - lightShiftX * 1.6, fgUv.y + 0.044), vec2(0.002), vec2(0.998)), uUseNativeAlpha).a;
-      float soleProximity = smoothstep(0.055, 0.115, baseUv.y) * smoothstep(0.145, 0.095, baseUv.y);
-      float shoeCast = clamp(sNear * 0.65 + sMid * 0.45 + sWide * 0.25, 0.0, 1.0) * soleProximity;
-
-      vec2 shoeAmbD = (baseUv - vec2(plinthCenter.x + lightShiftX * 0.9, plinthCenter.y + 0.004)) / vec2(0.115, 0.020);
-      float ambFoot = exp(-dot(shoeAmbD, shoeAmbD) * 1.55) * 0.45;
-      float totalFootShadow = clamp(max(shoeCast, ambFoot), 0.0, 1.0);
-      plinthTopCol *= (1.0 - totalFootShadow * mix(0.34, 0.58, darkFactor));
+      procRoomCol = mix(procRoomCol, plinthSideCol, inSide);
+      procRoomCol = mix(procRoomCol, plinthTopCol, inTop);
     }
 
-    roomCol = mix(roomCol, plinthSideCol, inSide);
-    roomCol = mix(roomCol, plinthTopCol, inTop);
+    // 2. Fixed Photorealistic Architectural Scene Plate (100% invariant across outfit swaps!)
+    if (photoBlend > 0.005) {
+      vec2 sceneUv = computeScenePlateUv(baseUv, midUv, viewAspect, uSceneMetrics.z);
+      vec3 currPlate = uHasSceneCurr > 0.5 ? texture2D(uTexSceneCurr, sceneUv).rgb : procRoomCol;
+      vec3 prevPlate = uHasScenePrev > 0.5 ? texture2D(uTexScenePrev, sceneUv).rgb : procRoomCol;
+      vec3 rawPlate = mix(prevPlate, currPlate, sEase);
+      vec3 photoCol = gradeScenePlateForMood(rawPlate, baseUv, farUv);
 
-    return roomCol;
+      // Soft out-of-focus ambient shadow cast by model onto the architectural back wall opposite key light
+      vec2 wallShCenter = vec2(0.5 + (0.5 - uLightPos.x) * 0.13, 0.46);
+      vec2 wsd = (baseUv - wallShCenter) / vec2(0.17, 0.34);
+      float wallSh = exp(-dot(wsd, wsd) * 1.45) * 0.075 * smoothstep(0.16, 0.28, baseUv.y) * (1.0 - subjectAlpha * 0.45);
+      photoCol *= (1.0 - wallSh);
+
+      // Grounded Dual-Layer Floor Contact Shadow directly on the real scene floor under both shoes
+      float floorMask = 1.0 - smoothstep(0.145, 0.215, baseUv.y);
+      if (floorMask > 0.005 && fgUv.x > 0.16 && fgUv.x < 0.84) {
+        float lightShiftX = (0.5 - uLightPos.x) * 0.028;
+        float sTight = sampleFootShadowAlpha(clamp(vec2(fgUv.x - lightShiftX * 0.35, fgUv.y + 0.012), vec2(0.002), vec2(0.998)));
+        float sWide  = sampleFootShadowAlpha(clamp(vec2(fgUv.x - lightShiftX * 1.45, fgUv.y + 0.044), vec2(0.002), vec2(0.998)));
+
+        float soleBand = smoothstep(0.052, 0.098, baseUv.y) * smoothstep(0.150, 0.096, baseUv.y);
+        float contactAO = clamp(sTight * 0.86, 0.0, 1.0) * soleBand;
+        float softCast = clamp(sWide * 0.44, 0.0, 1.0) * smoothstep(0.032, 0.095, baseUv.y) * floorMask;
+
+        // Grounding elliptical foot-base ambient occlusion pool anchoring posture weight onto the floor
+        vec2 ambFootD = (baseUv - vec2(0.5 + lightShiftX * 0.75, 0.096)) / vec2(0.128, 0.024);
+        float ambPool = exp(-dot(ambFootD, ambFootD) * 1.45) * 0.42;
+
+        // Longer soft directional cast shadow stretching slightly away from key light
+        vec2 dirCastD = (baseUv - vec2(0.5 + lightShiftX * 2.4, 0.092)) / vec2(0.185, 0.034);
+        float dirPool = exp(-dot(dirCastD, dirCastD) * 1.30) * 0.22;
+
+        float totalFloorShadow = clamp(max(contactAO, max(softCast, max(ambPool, dirPool))), 0.0, 1.0);
+        float strength = uSceneMetrics.y * mix(0.46, 0.66, clamp(darkFactor + uSceneMetrics.x, 0.0, 1.0));
+        photoCol *= (1.0 - totalFloorShadow * strength * floorMask);
+      }
+
+      return mix(procRoomCol, photoCol, photoBlend);
+    }
+
+    return procRoomCol;
   }
 
   // Chromatic-locked edge-sharp segmentation for custom scanned & mix-and-match garments
@@ -526,24 +984,36 @@ const FRAGMENT_SHADER = `
     float dirDist = length(nRgb - nSrc);
     float lumDiff = abs(luma(rgb) - luma(srcCol));
     float chromaRaw =
-      (1.0 - smoothstep(0.15, 0.35, dirDist)) *
-      (1.0 - smoothstep(0.28, 0.55, lumDiff));
-    float chromaMatch = smoothstep(0.08, 0.45, chromaRaw);
+      (1.0 - smoothstep(0.11, 0.26, dirDist)) *
+      (1.0 - smoothstep(0.22, 0.44, lumDiff));
+    float chromaMatch = smoothstep(0.10, 0.48, chromaRaw);
 
     float dx = abs(p.x - 0.5);
     float bodyX = 1.0 - smoothstep(0.18, 0.29, dx);
     float zoneY = 0.0;
 
     if (zone < 1.5) {
-      zoneY = smoothstep(uOuterBottomY - 0.018, uOuterBottomY + 0.025, p.y) * smoothstep(0.76, 0.69, p.y);
+      // Outerwear: crisp cutoff cleanly at uOuterBottomY so color never bleeds down onto skirts/trousers
+      zoneY = smoothstep(uOuterBottomY - 0.012, uOuterBottomY + 0.016, p.y) * smoothstep(0.76, 0.69, p.y);
       return clamp(zoneY * bodyX * faceY * fgAlpha * notSkin * chromaMatch, 0.0, 1.0);
     } else if (zone < 2.5) {
-      zoneY = smoothstep(0.47, 0.535, p.y) * smoothstep(0.76, 0.70, p.y);
-      float coreX = 1.0 - smoothstep(0.13, 0.22, dx);
+      zoneY = smoothstep(0.49, 0.545, p.y) * smoothstep(0.76, 0.70, p.y);
+      float coreX = 1.0 - smoothstep(0.11, 0.19, dx);
       return clamp(zoneY * coreX * faceY * fgAlpha * notSkin * chromaMatch, 0.0, 1.0);
     } else if (zone < 3.5) {
-      zoneY = smoothstep(0.135, 0.175, p.y) * smoothstep(0.605, 0.555, p.y);
-      float legX = 1.0 - smoothstep(0.12, 0.21, dx);
+      // Bottom (trousers / skirt): stay strictly above shoe tops and exclude lateral blazer hems & hanging sleeves
+      float shoeClearY = smoothstep(0.138, 0.168, p.y);
+      float waistTopY = smoothstep(0.592, 0.558, p.y);
+      float belowHem = 1.0 - smoothstep(uOuterBottomY - 0.016, uOuterBottomY + 0.014, p.y);
+      // Lower legs below outer hem allow full trouser/skirt width; upper waist tapers inside sleeves
+      float lowerLegX = 1.0 - smoothstep(0.115, 0.175, dx);
+      float upperWaistX = 1.0 - smoothstep(0.085, 0.132, dx);
+      // When untinted outerwear shares the same color as trousers (e.g. mocha suit), confine upper zone
+      // strictly to the narrow center V-opening between blazer fronts so blazer body & sleeves stay 100% intact!
+      float suitCenterV = 1.0 - smoothstep(0.044, 0.072, dx);
+      float guardedUpperX = mix(upperWaistX, suitCenterV, uBottomSleeveGuard);
+      float legX = mix(guardedUpperX, lowerLegX, belowHem);
+      zoneY = shoeClearY * waistTopY;
       return clamp(zoneY * legX * fgAlpha * notSkin * chromaMatch, 0.0, 1.0);
     } else {
       zoneY = smoothstep(0.145, 0.21, p.y) * smoothstep(0.76, 0.70, p.y);
@@ -609,10 +1079,10 @@ const FRAGMENT_SHADER = `
     vec2 texel,
     out float outFgCore
   ) {
-    vec4 sL = sampleSubjectTex(uTexCurr, uMaskCurr, clamp(p - vec2(texel.x, 0.0), vec2(0.002), vec2(0.998)), uUseNativeAlpha);
-    vec4 sR = sampleSubjectTex(uTexCurr, uMaskCurr, clamp(p + vec2(texel.x, 0.0), vec2(0.002), vec2(0.998)), uUseNativeAlpha);
-    vec4 sD = sampleSubjectTex(uTexCurr, uMaskCurr, clamp(p - vec2(0.0, texel.y), vec2(0.002), vec2(0.998)), uUseNativeAlpha);
-    vec4 sU = sampleSubjectTex(uTexCurr, uMaskCurr, clamp(p + vec2(0.0, texel.y), vec2(0.002), vec2(0.998)), uUseNativeAlpha);
+    vec4 sL = sampleSurfaceFast(clamp(p - vec2(texel.x, 0.0), vec2(0.002), vec2(0.998)));
+    vec4 sR = sampleSurfaceFast(clamp(p + vec2(texel.x, 0.0), vec2(0.002), vec2(0.998)));
+    vec4 sD = sampleSurfaceFast(clamp(p - vec2(0.0, texel.y), vec2(0.002), vec2(0.998)));
+    vec4 sU = sampleSurfaceFast(clamp(p + vec2(0.0, texel.y), vec2(0.002), vec2(0.998)));
 
     float fgCore = min(fgAlpha, min(min(sL.a, sR.a), min(sD.a, sU.a)));
     outFgCore = fgCore;
@@ -684,12 +1154,14 @@ const FRAGMENT_SHADER = `
 
     vec3 acc = vec3(0.0);
 
-    // 0: Daylight Salon
+    // 0: Daylight Salon (harmonized dynamically with chosen architectural scene ambient & floor bounce)
     if (uMoodWeights.x > 0.001) {
       vec3 lit = shapedCol * mix(1.0, keyLift, 0.42 * fgCore);
-      lit += vec3(1.0, 0.99, 0.96) * (spec * 0.72 + fresnel * 0.88 + edgeRim * 0.022);
+      lit = mix(lit, lit * uSceneAmbient, 0.26 * garmentMask);
+      lit *= (1.0 - uSceneMetrics.x * 0.42);
+      lit += uSceneAmbient * (spec * 0.72 + fresnel * 0.88 + edgeRim * 0.028);
       lit += mix(vec3(1.0, 0.96, 0.88), vec3(0.95, 0.85, 0.62), warmHardwareCue) * metalGlint * 0.82;
-      lit += vec3(0.96, 0.93, 0.88) * plinthBounce * 0.025;
+      lit += uSceneFloorBounce * plinthBounce * 0.042;
       acc += lit * uMoodWeights.x;
     }
 
@@ -732,6 +1204,58 @@ const FRAGMENT_SHADER = `
     return filmicRollOff(acc);
   }
 
+  // Seamless Identity Head-Lock: aligns & composites canonical studio face + hairstyle above curved collar seam
+  vec4 applyIdentityHeadLock(
+    vec4 bodySample,
+    vec2 fgUv,
+    vec4 targetAnchor,
+    vec3 targetSkin,
+    float lockWeight
+  ) {
+    if (lockWeight < 0.005) return bodySample;
+
+    float headScale = clamp(uHeadRefAnchor.z / max(0.06, targetAnchor.z), 0.84, 1.18);
+    vec2 refUv = vec2(
+      uHeadRefAnchor.x + (fgUv.x - targetAnchor.x) * headScale,
+      uHeadRefAnchor.y + (fgUv.y - targetAnchor.y) * headScale
+    );
+
+    // U-shaped collar seam: dips gently at center neck, rises toward shoulders so collars/lapels stay untouched
+    float dx = abs(fgUv.x - targetAnchor.x);
+    float seamY = targetAnchor.y - 0.004 + smoothstep(0.024, 0.090, dx) * 0.026;
+    float aboveSeam = smoothstep(seamY - 0.011, seamY + 0.017, fgUv.y);
+    float headColX = 1.0 - smoothstep(0.140, 0.215, dx);
+    float headBand = aboveSeam * headColX;
+    if (headBand < 0.004) return bodySample;
+
+    vec4 refHead = vec4(0.0);
+    if (refUv.x > 0.002 && refUv.x < 0.998 && refUv.y > 0.002 && refUv.y < 0.998) {
+      refHead = texture2D(uTexHeadRef, refUv);
+    }
+
+    // Subtle skin exposure/tone match at neck seam so exposed necklines blend naturally
+    float isRefSkin =
+      smoothstep(0.04, 0.13, refHead.r - refHead.b) *
+      smoothstep(0.38, 0.62, refHead.r) *
+      (1.0 - smoothstep(0.12, 0.28, abs(refHead.r - refHead.g - 0.10))) *
+      refHead.a;
+    vec3 skinRatio = clamp(targetSkin / max(uHeadRefSkin, vec3(0.12)), vec3(0.86), vec3(1.16));
+    vec3 harmonizedRefRgb = mix(
+      refHead.rgb,
+      clamp(refHead.rgb * skinRatio, 0.0, 1.0),
+      isRefSkin * 0.42
+    );
+
+    // Replace both premultiplied RGB and Alpha above seam so old hair/earrings never poke out
+    float mixW = clamp(headBand * lockWeight, 0.0, 1.0);
+    vec3 premulBody = bodySample.rgb * bodySample.a;
+    vec3 premulRef = harmonizedRefRgb * refHead.a;
+    float outAlpha = mix(bodySample.a, refHead.a, mixW);
+    vec3 outPremul = mix(premulBody, premulRef, mixW);
+    vec3 outRgb = outAlpha > 0.002 ? clamp(outPremul / outAlpha, 0.0, 1.0) : bodySample.rgb;
+    return vec4(outRgb, outAlpha);
+  }
+
   vec3 renderMirrorAt(vec2 screenUv, float viewAspect, bool highDetail) {
     vec2 centered = screenUv - 0.5;
     if (viewAspect > uImageAspect) {
@@ -745,7 +1269,7 @@ const FRAGMENT_SHADER = `
 
     if (baseUv.x < 0.0 || baseUv.x > 1.0 || baseUv.y < 0.0 || baseUv.y > 1.0) {
       vec2 extUv = clamp(baseUv, vec2(0.002), vec2(0.998));
-      return renderImmersiveStudioBackdrop(baseUv, extUv, 0.0) * (1.0 - smoothstep(0.0, 0.28, length(baseUv - extUv)) * 0.06);
+      return renderImmersiveStudioBackdrop(baseUv, extUv, viewAspect, 0.0);
     }
 
     // 1. Body proportion calibration (strictly identity at default measurements)
@@ -755,9 +1279,49 @@ const FRAGMENT_SHADER = `
     //    Straight coat lapels & facial proportions stay 100% straight while orbiting smoothly in 2.5D.
     vec2 fgUv = applyProjectiveMat(uFgPerspMat, calUv);
 
-    // Sample current neural-matted subject
-    vec4 currSubj = sampleTurntableSubject(fgUv);
-    vec4 prevSubj = sampleSubjectTex(uTexPrev, uMaskPrev, fgUv, uUseNativeAlphaPrev);
+    // Sample current & previous multi-layer neural-matted subjects (Upper + optional Lower + optional Shoes)
+    vec4 currSubj = spliceLowerGarmentWith(
+      sampleTurntableSubject(fgUv),
+      fgUv,
+      uTexLower,
+      uHasLowerLayer,
+      uLowerAlign,
+      uSpliceParams
+    );
+    currSubj = spliceShoesLayerWith(currSubj, fgUv, uTexShoes, uHasShoesLayer, uShoesAlign);
+
+    vec4 prevSubj = spliceLowerGarmentWith(
+      sampleSubjectTex(uTexPrev, uMaskPrev, fgUv, uUseNativeAlphaPrev),
+      fgUv,
+      uTexLowerPrev,
+      uHasLowerLayerPrev,
+      uLowerAlignPrev,
+      uSpliceParamsPrev
+    );
+    prevSubj = spliceShoesLayerWith(
+      prevSubj,
+      fgUv,
+      uTexShoesPrev,
+      uHasShoesLayerPrev,
+      uShoesAlignPrev
+    );
+
+    if (uHeadLockWeight > 0.005) {
+      currSubj = applyIdentityHeadLock(
+        currSubj,
+        fgUv,
+        uHeadCurrAnchor,
+        uHeadCurrSkin,
+        uHeadLockWeight * step(0.5, uUseNativeAlpha)
+      );
+      prevSubj = applyIdentityHeadLock(
+        prevSubj,
+        fgUv,
+        uHeadPrevAnchor,
+        uHeadPrevSkin,
+        uHeadLockWeight * step(0.5, uUseNativeAlphaPrev)
+      );
+    }
 
     vec3 colCurr = currSubj.rgb;
     float alphaCurr = currSubj.a;
@@ -825,10 +1389,10 @@ const FRAGMENT_SHADER = `
       veilGlow = exp(-abs(fgUv.y - beamY) * 58.0) * sin(uScanProgress * 3.14159) * fgAlpha;
     }
 
-    // 5. Render Immersive Multi-Plane Studio Backdrop (DoF bokeh + mood gradients + live shoe shadow!)
-    vec3 studioBg = renderImmersiveStudioBackdrop(baseUv, fgUv, fgAlpha);
+    // 5. Render Fixed Architectural Studio Backdrop (100% invariant on garment change + live grounded floor shadow)
+    vec3 studioBg = renderImmersiveStudioBackdrop(baseUv, fgUv, viewAspect, fgAlpha);
 
-    // 6. Relight foreground model + garments seamlessly matching real-time mood weights
+    // 6. Relight foreground model + garments with optical edge light-wrap so the subject feels photographed IN the room
     vec3 composed = studioBg;
     if (fgAlpha > 0.004) {
       vec2 texel = highDetail ? vec2(0.0012, 0.0015) : vec2(0.0018, 0.0022);
@@ -836,12 +1400,15 @@ const FRAGMENT_SHADER = `
       vec3 litSubject = relightForegroundSubject(subjCol, fgUv, fgAlpha, texel, fgCore);
       litSubject += vec3(0.88, 0.80, 0.62) * veilGlow * 0.26;
 
-      // Dark-stage edge decontamination on semi-transparent anti-alias hair/shoulder boundary
-      float darkFactor = clamp(uMoodWeights.z + uMoodWeights.w, 0.0, 1.0);
+      // Optical silhouette light-wrap & ambient edge decontamination (eliminates hard "贴图" cutout edges!)
+      float darkFactor = clamp(uMoodWeights.z + uMoodWeights.w + uSceneMetrics.x * 1.4, 0.0, 1.0);
       float fringe = fgAlpha * (1.0 - fgCore);
-      if (darkFactor > 0.05 && fringe > 0.01) {
-        float brightFringe = smoothstep(0.44, 0.80, luma(litSubject)) * fringe;
-        litSubject = mix(litSubject, studioBg * 1.15, brightFringe * 0.64 * darkFactor);
+      if (fringe > 0.006) {
+        float bgLum = luma(studioBg);
+        // Bright room light-wrap gently bleeds around hair & shoulder contour; dark showroom decontaminates bright fringes
+        float brightFringe = smoothstep(0.42, 0.78, luma(litSubject)) * fringe;
+        float wrapAmt = mix(0.24 + bgLum * 0.16, 0.56, darkFactor);
+        litSubject = mix(litSubject, mix(studioBg * 1.06, litSubject * 0.35 + studioBg * 0.72, bgLum), clamp(fringe * wrapAmt + brightFringe * 0.36 * darkFactor, 0.0, 0.72));
       }
 
       composed = mix(studioBg, litSubject, fgAlpha);
@@ -858,32 +1425,107 @@ const FRAGMENT_SHADER = `
     return composed;
   }
 
+  float filmHash(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+  }
+
+  vec3 applyFilmLook(vec3 col, vec2 uv) {
+    if (uFilmActive < 0.5) return col;
+    float grainAmt = uFilmParams.x;
+    float fadeAmt = uFilmParams.y;
+    float warmthAmt = uFilmParams.z;
+    float halationAmt = uFilmParams.w;
+
+    float contrast = uFilmTone.x;
+    float saturation = uFilmTone.y;
+    float monoAmount = uFilmTone.z;
+    float splitStrength = uFilmTone.w;
+
+    vec3 c = (col - 0.5) * contrast + 0.5;
+    c += vec3(warmthAmt * 0.075, warmthAmt * 0.018, -warmthAmt * 0.082);
+
+    float lum = clamp(luma(c), 0.0, 1.0);
+    if (monoAmount > 0.001) {
+      float silverLum = clamp(dot(c, vec3(0.36, 0.52, 0.12)), 0.0, 1.0);
+      c = mix(c, vec3(silverLum), monoAmount);
+    } else {
+      c = mix(vec3(lum), c, saturation);
+    }
+
+    if (splitStrength > 0.001) {
+      float shadowW = (1.0 - lum) * (1.0 - lum) * splitStrength;
+      float highW = lum * lum * splitStrength;
+      c += uFilmShadowTint * shadowW + uFilmHighlightTint * highW;
+    }
+
+    if (fadeAmt > 0.001) {
+      float lift = fadeAmt * 0.11;
+      c = vec3(lift, lift * 0.98, lift * 0.94) + c * (1.0 - lift * 0.72);
+    }
+
+    if (halationAmt > 0.001) {
+      float hl = clamp((lum - 0.62) / 0.38, 0.0, 1.0);
+      float bloom = hl * hl * halationAmt;
+      c += vec3(0.11, 0.052, 0.02) * bloom;
+      float dist = length((uv - 0.5) * 1.18);
+      float fVig = 1.0 - smoothstep(0.38, 0.93, dist) * halationAmt * 0.24;
+      c *= fVig;
+    }
+
+    if (grainAmt > 0.001) {
+      vec2 grainCoord = floor(gl_FragCoord.xy);
+      float n1 = filmHash(grainCoord + vec2(17.13, 31.71));
+      float n2 = filmHash(grainCoord * 1.03 + vec2(73.19, 11.47));
+      float triNoise = n1 + n2 - 1.0;
+      float midWeight = max(0.18, 1.0 - abs(lum - 0.5) * 1.35);
+      float gDelta = triNoise * grainAmt * (0.048 + midWeight * 0.068);
+      c += vec3(gDelta, gDelta * 0.96, gDelta * 0.92);
+    }
+
+    return clamp(c, 0.0, 1.0);
+  }
+
   void main() {
     float viewAspect = uResolution.x / max(1.0, uResolution.y);
-    vec3 finalCol = renderMirrorAt(vUv, viewAspect, true);
 
-    float vig = 1.0 - smoothstep(0.66, 1.34, length((vUv - 0.5) * 1.28)) * 0.11;
-    finalCol *= vig;
-
-    // True Optical 2.4x Fabric Macro Loupe rendered directly in WebGL
+    // Single-pass UV routing for Optical 2.4x Fabric Macro Loupe (halves compiled shader size!)
+    vec2 evalUv = vUv;
+    float inLoupe = 0.0;
+    float loupeRim = 0.0;
+    float loupeBorder = 0.0;
+    float loupeShadow = 0.0;
     if (uLoupe.z > 0.5) {
       vec2 delta = (vUv - uLoupe.xy) * vec2(viewAspect, 1.0);
       float dist = length(delta);
       float radius = 0.105;
-
       if (dist < radius) {
-        vec2 magUv = uLoupe.xy + (vUv - uLoupe.xy) / 2.45;
-        vec3 magCol = renderMirrorAt(magUv, viewAspect, true);
-        float rimGlass = smoothstep(radius * 0.72, radius, dist);
-        magCol = mix(magCol, magCol * 1.06 + vec3(0.02), rimGlass * 0.5);
-        finalCol = magCol;
+        evalUv = uLoupe.xy + (vUv - uLoupe.xy) / 2.45;
+        inLoupe = 1.0;
+        loupeRim = smoothstep(radius * 0.72, radius, dist);
       } else if (dist < radius + 0.0032) {
-        finalCol = vec3(0.96, 0.95, 0.92);
+        loupeBorder = 1.0;
       } else if (dist < radius + 0.015) {
-        float sh = 1.0 - smoothstep(radius + 0.0032, radius + 0.015, dist);
-        finalCol *= (1.0 - sh * 0.32);
+        loupeShadow = 1.0 - smoothstep(radius + 0.0032, radius + 0.015, dist);
       }
     }
+
+    vec3 finalCol = renderMirrorAt(evalUv, viewAspect, true);
+
+    if (inLoupe > 0.5) {
+      finalCol = mix(finalCol, finalCol * 1.06 + vec3(0.02), loupeRim * 0.5);
+    } else {
+      float vig = 1.0 - smoothstep(0.66, 1.34, length((vUv - 0.5) * 1.28)) * 0.11;
+      finalCol *= vig;
+      if (loupeBorder > 0.5) {
+        finalCol = vec3(0.96, 0.95, 0.92);
+      } else if (loupeShadow > 0.001) {
+        finalCol *= (1.0 - loupeShadow * 0.32);
+      }
+    }
+
+    finalCol = applyFilmLook(finalCol, vUv);
 
     gl_FragColor = vec4(clamp(finalCol, 0.0, 1.0), 1.0);
   }
@@ -901,6 +1543,15 @@ export const SpatialMirrorStage = forwardRef<
     focusCategory = null,
     lightingMood,
     onLightingChange,
+    studioScene,
+    onStudioSceneChange,
+    filmLook,
+    onFilmLookChange,
+    onToggleGarment,
+    onRestoreDefaultOutfit,
+    onOpenL2Compare,
+    studioPlateOverride = null,
+    onClearStudioPlate,
     onCaptureLook,
     onSwitchTo3D,
   },
@@ -914,26 +1565,104 @@ export const SpatialMirrorStage = forwardRef<
   const [splitMode, setSplitMode] = useState(false);
   const [splitX, setSplitX] = useState(0.5);
   const [showCallouts, setShowCallouts] = useState(true);
+  const [activeCalloutCat, setActiveCalloutCat] = useState<GarmentCategory | null>(null);
   const [showRuler, setShowRuler] = useState(false);
   const [rulerFlash, setRulerFlash] = useState(false);
   const [autoTurn, setAutoTurn] = useState(false);
   const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [filmPanelOpen, setFilmPanelOpen] = useState(false);
+  const [scenePanelOpen, setScenePanelOpen] = useState(false);
+  const [internalStudioScene, setInternalStudioScene] =
+    useState<StudioSceneId>(DEFAULT_STUDIO_SCENE);
+  const [internalFilmLook, setInternalFilmLook] = useState<FilmLookConfig>(DEFAULT_FILM_LOOK);
   const [webglFallback, setWebglFallback] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [baselineA, setBaselineA] = useState<BaselineMeta | null>(null);
+  const [baselinePinned, setBaselinePinned] = useState(false);
+  const [headLockEnabled, setHeadLockEnabled] = useState(true);
+
+  const activeSceneId = studioScene ?? internalStudioScene;
+  const activeSceneSpec = useMemo(() => resolveStudioScene(activeSceneId), [activeSceneId]);
+  const updateStudioScene = (next: StudioSceneId) => {
+    if (onStudioSceneChange) onStudioSceneChange(next);
+    else setInternalStudioScene(next);
+  };
+
+  const activeFilmLook = filmLook ?? internalFilmLook;
+  const filmActive = isFilmLookActive(activeFilmLook);
+  const updateFilmLook = (next: FilmLookConfig) => {
+    if (onFilmLookChange) onFilmLookChange(next);
+    else setInternalFilmLook(next);
+  };
 
   const [hudView, setHudView] = useState<MirrorViewState>(INITIAL_MIRROR_VIEW);
 
   const [loupePos, setLoupePos] = useState<{ x: number; y: number; visible: boolean }>({
     x: 0.5,
-    y: 0.5,
+    y: 0.46,
     visible: false,
   });
+
+  const currentOutfitKey = useMemo(
+    () =>
+      [
+        outfit.outerwearId ?? '-',
+        outfit.topId ?? '-',
+        outfit.dressId ?? '-',
+        outfit.bottomId ?? '-',
+        outfit.shoesId ?? '-',
+      ].join('|'),
+    [outfit],
+  );
+
+  const isStudioPlateActive = Boolean(
+    studioPlateOverride && studioPlateOverride.outfitKey === currentOutfitKey,
+  );
 
   const resolvedLook = useMemo(
     () => resolveMirrorLook(outfit, wardrobe, focusCategory),
     [outfit, wardrobe, focusCategory],
   );
+
+  const currentLookLabel = useMemo(() => {
+    if (isStudioPlateActive && studioPlateOverride) {
+      return `L2 ${studioPlateOverride.gradeLabel}`;
+    }
+    if (wornList.length === 0) return '素坯人台状态';
+    return wornList
+      .slice(0, 2)
+      .map((g) => g.name.slice(0, 8))
+      .join(' · ');
+  }, [isStudioPlateActive, studioPlateOverride, wornList]);
+
+  const currentPaletteHexes = useMemo(
+    () => Array.from(new Set(wornList.map((g) => g.primaryColor))).slice(0, 4),
+    [wornList],
+  );
+
+  const activePrimaryUrl = isStudioPlateActive
+    ? (studioPlateOverride?.imageUrl ?? resolvedLook.asset.imageUrl)
+    : resolvedLook.asset.imageUrl;
+
+  const activeLowerUrl = isStudioPlateActive
+    ? null
+    : (resolvedLook.lowerAsset?.imageUrl ?? null);
+
+  const activeShoesUrl = isStudioPlateActive
+    ? null
+    : (resolvedLook.shoesAsset?.imageUrl ?? null);
+
+  const activeCompositeKey = `${activePrimaryUrl}|${activeLowerUrl ?? ''}|${activeShoesUrl ?? ''}`;
+
   const activeTurntableUrls = useMemo(() => {
+    if (isStudioPlateActive && studioPlateOverride) {
+      return [studioPlateOverride.imageUrl];
+    }
+    // When upper, lower, or shoe photos are independently spliced, stay in crisp aligned frontal 2.5D mode
+    // so all layers remain 100% locked across the waist/hem/ankle seams.
+    if (resolvedLook.lowerAsset || resolvedLook.shoesAsset) {
+      return [resolvedLook.asset.imageUrl];
+    }
     const { asset } = resolvedLook;
     if (asset.turntableUrls && asset.turntableUrls.length >= 3) {
       return asset.turntableUrls;
@@ -942,8 +1671,19 @@ export const SpatialMirrorStage = forwardRef<
       return [asset.leftImageUrl, asset.imageUrl, asset.rightImageUrl];
     }
     return [asset.imageUrl];
-  }, [resolvedLook]);
+  }, [isStudioPlateActive, studioPlateOverride, resolvedLook]);
+
+  const activeTurntableAngles: TurntableAngleSpec[] | undefined = useMemo(() => {
+    if (isStudioPlateActive) return undefined;
+    const angles = resolvedLook.asset.turntableAngles;
+    if (angles && angles.length === activeTurntableUrls.length) {
+      return angles;
+    }
+    return undefined;
+  }, [isStudioPlateActive, resolvedLook, activeTurntableUrls.length]);
+
   const hasMultiAngle = activeTurntableUrls.length > 1;
+  const is360Loop = !isStudioPlateActive && Boolean(resolvedLook.asset.is360Loop && hasMultiAngle);
 
   // Persistent Three.js WebGL & physics refs
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
@@ -953,17 +1693,41 @@ export const SpatialMirrorStage = forwardRef<
   const textureLoaderRef = useRef<THREE.TextureLoader | null>(null);
   const assetCacheRef = useRef<Map<string, CachedMirrorAsset>>(new Map());
   const swatchCacheRef = useRef<Map<string, THREE.Texture>>(new Map());
+  const sceneTexCacheRef = useRef<Map<string, THREE.Texture>>(new Map());
+  const sceneMixRef = useRef<number>(1.0);
+  const lastSceneIdRef = useRef<StudioSceneId | null>(null);
   const pendingLoadsRef = useRef<Map<string, Array<(asset: CachedMirrorAsset) => void>>>(
     new Map(),
   );
   const turntableFramesRef = useRef<CachedMirrorAsset[]>([]);
+  const is360LoopRef = useRef<boolean>(is360Loop);
+  is360LoopRef.current = is360Loop;
+  const baselinePinnedRef = useRef<boolean>(baselinePinned);
+  baselinePinnedRef.current = baselinePinned;
+  const headLockEnabledRef = useRef<boolean>(headLockEnabled);
+  headLockEnabledRef.current = headLockEnabled;
+  const headRefReadyRef = useRef<boolean>(false);
+  const isStudioPlateActiveRef = useRef<boolean>(isStudioPlateActive);
+  isStudioPlateActiveRef.current = isStudioPlateActive;
+  const currentLookMetaRef = useRef<BaselineMeta>({
+    compositeKey: activeCompositeKey,
+    url: activePrimaryUrl,
+    label: currentLookLabel,
+    paletteHexes: currentPaletteHexes,
+  });
+
   const lastPrimaryIdxRef = useRef<number>(-1);
   const presetJumpTargetIdxRef = useRef<number | null>(null);
   const angleFadeRef = useRef<number>(1.0);
   const angularSpeedRef = useRef(0);
+  const smoothedPoseCurrRef = useRef<PoseKeypoints>({ ...DEFAULT_POSE_KEYPOINTS });
+  const targetPoseCurrRef = useRef<PoseKeypoints>({ ...DEFAULT_POSE_KEYPOINTS });
+  const activePoseAdjRef = useRef<PoseKeypoints>({ ...DEFAULT_POSE_KEYPOINTS });
+  const activePoseFromRef = useRef<PoseKeypoints>({ ...DEFAULT_POSE_KEYPOINTS });
   const moodWeightsRef = useRef<LightingMoodWeights>([1, 0, 0, 0]);
   const targetMoodIdxRef = useRef<number>(moodIndexFromId(lightingMood));
   const currentUrlRef = useRef<string>('');
+  const currentCompositeKeyRef = useRef<string>('');
   const requestRenderRef = useRef<() => void>(() => {});
   const isSoftwareGlRef = useRef(false);
 
@@ -982,7 +1746,15 @@ export const SpatialMirrorStage = forwardRef<
     progress: 1.0,
   });
 
-  // Pointer drag tracking refs
+  // Pointer drag, multi-touch pinch-to-zoom, and touch loupe tracking refs
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchStateRef = useRef<{
+    active: boolean;
+    lastDist: number;
+    lastMidX: number;
+    lastMidY: number;
+  }>({ active: false, lastDist: 0, lastMidX: 0, lastMidY: 0 });
+  const loupeDraggingRef = useRef(false);
   const dragStateRef = useRef<{
     active: boolean;
     pointerId: number | null;
@@ -1001,13 +1773,23 @@ export const SpatialMirrorStage = forwardRef<
   };
 
   useImperativeHandle(ref, () => ({
-    captureSnapshot: () => {
+    captureSnapshot: (options?: { rawWithoutFilm?: boolean }) => {
       const renderer = rendererRef.current;
       const scene = sceneRef.current;
       const camera = cameraRef.current;
       if (!renderer || !scene || !camera) return null;
+      const u = uniformsRef.current;
+      const prevFilmActive = u ? (u.uFilmActive.value as number) : 0;
+      if (options?.rawWithoutFilm && u) {
+        u.uFilmActive.value = 0.0;
+      }
       renderer.render(scene, camera);
-      return renderer.domElement.toDataURL('image/png');
+      const dataUrl = renderer.domElement.toDataURL('image/png');
+      if (options?.rawWithoutFilm && u) {
+        u.uFilmActive.value = prevFilmActive;
+        requestRenderRef.current();
+      }
+      return dataUrl;
     },
   }));
 
@@ -1049,8 +1831,9 @@ export const SpatialMirrorStage = forwardRef<
         }
 
         let maskTex: THREE.DataTexture | null = null;
+        let runtimeMattePose: PoseKeypoints | null = null;
         if (!hasNativeAlpha) {
-          // Graceful runtime matting fallback only for non-precomputed custom photos
+          // Graceful runtime matting fallback for studio photos without precomputed WebP alpha
           try {
             const matte = extractMatteFromImage(tex.image as HTMLImageElement, 224, 298);
             maskTex = new THREE.DataTexture(
@@ -1065,8 +1848,16 @@ export const SpatialMirrorStage = forwardRef<
             maskTex.magFilter = THREE.LinearFilter;
             maskTex.generateMipmaps = false;
             maskTex.needsUpdate = true;
+
+            // Extract real anatomical pose keypoints from the runtime matte alpha (R channel)
+            const matteRgba = new Uint8ClampedArray(matte.width * matte.height * 4);
+            for (let i = 0; i < matte.width * matte.height; i++) {
+              matteRgba[i * 4 + 3] = matte.data[i * 4];
+            }
+            runtimeMattePose = detectPoseKeypointsFromRgba(matteRgba, matte.width, matte.height);
           } catch {
             maskTex = null;
+            runtimeMattePose = null;
           }
         }
 
@@ -1076,7 +1867,14 @@ export const SpatialMirrorStage = forwardRef<
           if (maskTex) renderer.initTexture(maskTex);
         }
 
-        const asset: CachedMirrorAsset = { tex, maskTex, hasNativeAlpha };
+        const headAnchor: HeadAnchor = hasNativeAlpha
+          ? detectHeadAnchorFromImage(tex.image as HTMLImageElement)
+          : { ...DEFAULT_HEAD_ANCHOR };
+        const poseKeypoints: PoseKeypoints = hasNativeAlpha
+          ? detectPoseKeypointsFromImage(tex.image as HTMLImageElement)
+          : (runtimeMattePose ?? { ...DEFAULT_POSE_KEYPOINTS });
+
+        const asset: CachedMirrorAsset = { tex, maskTex, hasNativeAlpha, headAnchor, poseKeypoints };
         assetCacheRef.current.set(originalUrl, asset);
         const queued = pendingLoadsRef.current.get(originalUrl) ?? [];
         pendingLoadsRef.current.delete(originalUrl);
@@ -1113,6 +1911,36 @@ export const SpatialMirrorStage = forwardRef<
     });
   };
 
+  // Dedicated architectural scene backdrop plate loader (100% independent of garments)
+  const loadSceneTexture = (rawUrl: string, onLoaded?: (tex: THREE.Texture) => void) => {
+    const resolvedUrl = resolveStudioSceneImageUrl(rawUrl) ?? rawUrl;
+    const cached = sceneTexCacheRef.current.get(resolvedUrl);
+    if (cached) {
+      onLoaded?.(cached);
+      return;
+    }
+    if (!textureLoaderRef.current) {
+      textureLoaderRef.current = new THREE.TextureLoader();
+    }
+    textureLoaderRef.current.load(resolvedUrl, (tex) => {
+      tex.colorSpace = THREE.NoColorSpace;
+      tex.minFilter = THREE.LinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.wrapS = THREE.ClampToEdgeWrapping;
+      tex.wrapT = THREE.ClampToEdgeWrapping;
+      tex.generateMipmaps = false;
+      const renderer = rendererRef.current;
+      if (renderer) {
+        tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+        if (!isSoftwareGlRef.current) {
+          renderer.initTexture(tex);
+        }
+      }
+      sceneTexCacheRef.current.set(resolvedUrl, tex);
+      onLoaded?.(tex);
+    });
+  };
+
   // 1. Mount Three.js WebGL 2.5D Mirror Pipeline ONCE + Staggered Preload of Cutouts
   useEffect(() => {
     const container = mountRef.current;
@@ -1142,7 +1970,7 @@ export const SpatialMirrorStage = forwardRef<
     }
 
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.75));
 
     const initW = Math.max(container.clientWidth, 320);
     const initH = Math.max(container.clientHeight, 360);
@@ -1197,15 +2025,36 @@ export const SpatialMirrorStage = forwardRef<
       uTexCurr: { value: placeholderTex },
       uMaskCurr: { value: emptyMaskTex },
       uTexAdj: { value: placeholderTex },
-      uMaskAdj: { value: emptyMaskTex },
       uTexFadeFrom: { value: placeholderTex },
-      uMaskFadeFrom: { value: emptyMaskTex },
       uTexPrev: { value: placeholderTex },
       uMaskPrev: { value: emptyMaskTex },
+      uTexLower: { value: placeholderTex },
+      uTexLowerPrev: { value: placeholderTex },
+      uTexShoes: { value: placeholderTex },
+      uTexShoesPrev: { value: placeholderTex },
       uSwatchTex: { value: placeholderTex },
       uSwatchTex2: { value: placeholderTex },
+      uTexSceneCurr: { value: placeholderTex },
+      uTexScenePrev: { value: placeholderTex },
       uUseNativeAlpha: { value: 1.0 },
       uUseNativeAlphaPrev: { value: 1.0 },
+      uHasLowerLayer: { value: 0.0 },
+      uLowerAlign: { value: new THREE.Vector4(0.5, 0.5, 1.0, 0.0) },
+      uSpliceParams: { value: new THREE.Vector4(0.54, 0.05, 0.0, 0.57) },
+      uHasLowerLayerPrev: { value: 0.0 },
+      uLowerAlignPrev: { value: new THREE.Vector4(0.5, 0.5, 1.0, 0.0) },
+      uSpliceParamsPrev: { value: new THREE.Vector4(0.54, 0.05, 0.0, 0.57) },
+      uHasShoesLayer: { value: 0.0 },
+      uShoesAlign: { value: new THREE.Vector4(0.5, 0.5, 0.132, 0.0) },
+      uHasShoesLayerPrev: { value: 0.0 },
+      uShoesAlignPrev: { value: new THREE.Vector4(0.5, 0.5, 0.132, 0.0) },
+      uShoesAreLight: { value: 0.0 },
+      uHasSceneCurr: { value: 0.0 },
+      uHasScenePrev: { value: 0.0 },
+      uSceneMix: { value: 1.0 },
+      uSceneAmbient: { value: new THREE.Vector3(0.95, 0.91, 0.85) },
+      uSceneFloorBounce: { value: new THREE.Vector3(0.92, 0.88, 0.81) },
+      uSceneMetrics: { value: new THREE.Vector4(0.0, 0.92, 0.145, 0.0) },
       uHasAngles: { value: 0.0 },
       uHasSwatch: { value: 0.0 },
       uHasSwatch2: { value: 0.0 },
@@ -1239,8 +2088,27 @@ export const SpatialMirrorStage = forwardRef<
       uSplitX: { value: 0.5 },
       uHeightScale: { value: 1.0 },
       uShoulderScale: { value: 1.0 },
+      uChestScale: { value: 1.0 },
       uWaistScale: { value: 1.0 },
       uHipScale: { value: 1.0 },
+      uSleeveScale: { value: 1.0 },
+      uTurnStability: { value: 0.0 },
+      uWarpAlignWeight: { value: 0.0 },
+      ...(() => {
+        const p = packPoseKeypointsToVec4s(DEFAULT_POSE_KEYPOINTS);
+        const mkVec4s = (prefix: string) => ({
+          [`${prefix}0`]: { value: new THREE.Vector4(...p.b0) },
+          [`${prefix}1`]: { value: new THREE.Vector4(...p.b1) },
+          [`${prefix}2`]: { value: new THREE.Vector4(...p.b2) },
+          [`${prefix}3`]: { value: new THREE.Vector4(...p.b3) },
+          [`${prefix}4`]: { value: new THREE.Vector4(...p.b4) },
+        });
+        return {
+          ...mkVec4s('uPoseCurr'),
+          ...mkVec4s('uPoseAdj'),
+          ...mkVec4s('uPoseFrom'),
+        };
+      })(),
       uSkinTone: { value: new THREE.Color('#E5C7B2').convertLinearToSRGB() },
       uHairColor: { value: new THREE.Color('#231F20').convertLinearToSRGB() },
       uTintZone: { value: 0.0 },
@@ -1249,13 +2117,66 @@ export const SpatialMirrorStage = forwardRef<
       uTintZone2: { value: 0.0 },
       uTintColor2: { value: new THREE.Color('#B8B2A6') },
       uSourceColor2: { value: new THREE.Color('#243146') },
-      uOuterBottomY: { value: 0.425 },
+      uOuterBottomY: { value: 0.455 },
+      uBottomSleeveGuard: { value: 0.0 },
       uFabricSheen: { value: 0.35 },
       uFabricType: { value: 0.0 },
       uMetallicFactor: { value: 0.28 },
       uMatteRoughness: { value: 0.68 },
       uDrapeWeight: { value: 0.62 },
       uLoupe: { value: new THREE.Vector3(0.5, 0.5, 0.0) },
+      uFilmActive: { value: 0.0 },
+      uFilmParams: { value: new THREE.Vector4(0, 0, 0, 0) },
+      uFilmTone: { value: new THREE.Vector4(1, 1, 0, 0) },
+      uFilmShadowTint: { value: new THREE.Vector3(0, 0, 0) },
+      uFilmHighlightTint: { value: new THREE.Vector3(0, 0, 0) },
+      uTexHeadRef: { value: placeholderTex },
+      uHeadLockWeight: { value: 0.0 },
+      uHeadRefAnchor: {
+        value: new THREE.Vector4(
+          DEFAULT_HEAD_ANCHOR.centerX,
+          DEFAULT_HEAD_ANCHOR.neckY,
+          DEFAULT_HEAD_ANCHOR.headHeight,
+          DEFAULT_HEAD_ANCHOR.crownY,
+        ),
+      },
+      uHeadRefSkin: {
+        value: new THREE.Vector3(
+          DEFAULT_HEAD_ANCHOR.skinRgb[0],
+          DEFAULT_HEAD_ANCHOR.skinRgb[1],
+          DEFAULT_HEAD_ANCHOR.skinRgb[2],
+        ),
+      },
+      uHeadCurrAnchor: {
+        value: new THREE.Vector4(
+          DEFAULT_HEAD_ANCHOR.centerX,
+          DEFAULT_HEAD_ANCHOR.neckY,
+          DEFAULT_HEAD_ANCHOR.headHeight,
+          DEFAULT_HEAD_ANCHOR.crownY,
+        ),
+      },
+      uHeadCurrSkin: {
+        value: new THREE.Vector3(
+          DEFAULT_HEAD_ANCHOR.skinRgb[0],
+          DEFAULT_HEAD_ANCHOR.skinRgb[1],
+          DEFAULT_HEAD_ANCHOR.skinRgb[2],
+        ),
+      },
+      uHeadPrevAnchor: {
+        value: new THREE.Vector4(
+          DEFAULT_HEAD_ANCHOR.centerX,
+          DEFAULT_HEAD_ANCHOR.neckY,
+          DEFAULT_HEAD_ANCHOR.headHeight,
+          DEFAULT_HEAD_ANCHOR.crownY,
+        ),
+      },
+      uHeadPrevSkin: {
+        value: new THREE.Vector3(
+          DEFAULT_HEAD_ANCHOR.skinRgb[0],
+          DEFAULT_HEAD_ANCHOR.skinRgb[1],
+          DEFAULT_HEAD_ANCHOR.skinRgb[2],
+        ),
+      },
     };
     uniformsRef.current = uniforms;
 
@@ -1271,7 +2192,18 @@ export const SpatialMirrorStage = forwardRef<
     scene.add(quad);
 
     if (!isSoftwareGl) {
-      renderer.compile(scene, camera);
+      try {
+        renderer.compile(scene, camera);
+        const glCtx = renderer.getContext();
+        const prog = renderer.info.programs?.[0] as
+          | { diagnostics?: { runnable?: boolean } }
+          | undefined;
+        if (glCtx.isContextLost() || prog?.diagnostics?.runnable === false) {
+          setWebglFallback(true);
+        }
+      } catch {
+        setWebglFallback(true);
+      }
     }
 
     // Staggered background preloader for lightweight 45KB WebP cutouts (front first, then all turntable angles)
@@ -1345,18 +2277,20 @@ export const SpatialMirrorStage = forwardRef<
         let needsMore = false;
         uniforms.uTime.value = (uniforms.uTime.value as number) + dt;
 
-        if (autoTurnRef.current && !dragStateRef.current.active) {
+        const loop360 = is360LoopRef.current;
+
+        if (autoTurnRef.current && !dragStateRef.current.active && !pinchStateRef.current.active) {
           autoTurnTimeRef.current += dt;
           targetViewRef.current = {
             ...targetViewRef.current,
-            yaw: computeAutoTurnYaw(autoTurnTimeRef.current),
+            yaw: computeAutoTurnYaw(autoTurnTimeRef.current, loop360),
           };
           needsMore = true;
           syncHudThrottled(false);
         }
 
-        if (momentumActiveRef.current && !dragStateRef.current.active) {
-          const res = stepMomentum(targetViewRef.current, velocityRef.current, dt);
+        if (momentumActiveRef.current && !dragStateRef.current.active && !pinchStateRef.current.active) {
+          const res = stepMomentum(targetViewRef.current, velocityRef.current, dt, loop360);
           targetViewRef.current = res.state;
           velocityRef.current = res.vel;
           momentumActiveRef.current = res.active;
@@ -1369,6 +2303,7 @@ export const SpatialMirrorStage = forwardRef<
               targetViewRef.current.yaw,
               frames.length > 1,
               Math.max(1, frames.length),
+              loop360,
             );
             if (settledYaw !== targetViewRef.current.yaw) {
               targetViewRef.current = { ...targetViewRef.current, yaw: settledYaw };
@@ -1378,13 +2313,22 @@ export const SpatialMirrorStage = forwardRef<
           }
         }
 
-        // Responsive critically-damped spring interpolation
+        // Responsive critically-damped spring interpolation (shortest-arc periodic wrap for 360° looks)
         const alpha = isSoftwareGl ? 0.72 : 1 - Math.exp(-15.0 * dt);
         const cur = currentViewRef.current;
         const tgt = targetViewRef.current;
         const prevYaw = cur.yaw;
 
-        const dampProp = (key: keyof MirrorViewState) => {
+        const yawDiff = shortestYawDelta(cur.yaw, tgt.yaw, loop360);
+        if (Math.abs(yawDiff) > 0.0018) {
+          const rawNextYaw = cur.yaw + yawDiff * alpha;
+          cur.yaw = loop360 ? wrapYaw360(rawNextYaw) : rawNextYaw;
+          needsMore = true;
+        } else {
+          cur.yaw = loop360 ? wrapYaw360(tgt.yaw) : tgt.yaw;
+        }
+
+        const dampProp = (key: Exclude<keyof MirrorViewState, 'yaw'>) => {
           const next = cur[key] + (tgt[key] - cur[key]) * alpha;
           cur[key] = next;
           if (Math.abs(tgt[key] - next) > 0.0018) {
@@ -1394,7 +2338,6 @@ export const SpatialMirrorStage = forwardRef<
           }
         };
 
-        dampProp('yaw');
         dampProp('pitch');
         dampProp('panX');
         dampProp('panY');
@@ -1403,8 +2346,8 @@ export const SpatialMirrorStage = forwardRef<
         dampProp('lightY');
 
         // Smooth angular speed; snaps cleanly to 0 as soon as spring converges -> ZERO ghosting!
-        const yawRemaining = Math.abs(tgt.yaw - cur.yaw);
-        const instAngularSpeed = Math.abs(cur.yaw - prevYaw) / dt;
+        const yawRemaining = Math.abs(shortestYawDelta(cur.yaw, tgt.yaw, loop360));
+        const instAngularSpeed = Math.abs(shortestYawDelta(prevYaw, cur.yaw, loop360)) / dt;
         const velDecay = isSoftwareGl ? 0.25 : Math.exp(-15 * dt);
         angularSpeedRef.current =
           angularSpeedRef.current * velDecay + instAngularSpeed * (1 - velDecay);
@@ -1427,6 +2370,7 @@ export const SpatialMirrorStage = forwardRef<
           cur.yaw,
           frames.length,
           angularSpeedRef.current,
+          loop360,
         );
         let activePrimaryIdx = sample.primaryIndex;
         let activeHandoffMix = sample.handoffMix;
@@ -1454,7 +2398,7 @@ export const SpatialMirrorStage = forwardRef<
             const prevFrame = frames[lastPrimaryIdxRef.current];
             if (prevFrame) {
               uniforms.uTexFadeFrom.value = prevFrame.tex;
-              uniforms.uMaskFadeFrom.value = prevFrame.maskTex ?? emptyMaskTex;
+              activePoseFromRef.current = prevFrame.poseKeypoints;
               angleFadeRef.current = isSoftwareGl ? 1.0 : 0.0;
             }
           }
@@ -1463,9 +2407,48 @@ export const SpatialMirrorStage = forwardRef<
           uniforms.uTexCurr.value = nextPrimary.tex;
           uniforms.uMaskCurr.value = nextPrimary.maskTex ?? emptyMaskTex;
           uniforms.uTexAdj.value = nextAdj.tex;
-          uniforms.uMaskAdj.value = nextAdj.maskTex ?? emptyMaskTex;
           uniforms.uUseNativeAlpha.value = nextPrimary.hasNativeAlpha ? 1.0 : 0.0;
+          targetPoseCurrRef.current = nextPrimary.poseKeypoints;
+          activePoseAdjRef.current = nextAdj.poseKeypoints;
+          (uniforms.uHeadCurrAnchor.value as THREE.Vector4).set(
+            nextPrimary.headAnchor.centerX,
+            nextPrimary.headAnchor.neckY,
+            nextPrimary.headAnchor.headHeight,
+            nextPrimary.headAnchor.crownY,
+          );
+          (uniforms.uHeadCurrSkin.value as THREE.Vector3).set(
+            nextPrimary.headAnchor.skinRgb[0],
+            nextPrimary.headAnchor.skinRgb[1],
+            nextPrimary.headAnchor.skinRgb[2],
+          );
         }
+
+        // Critically-damped temporal smoothing for active pose keypoints (eliminates anchor pops)
+        const prevPose = smoothedPoseCurrRef.current;
+        const nextSmoothPose = smoothPoseKeypoints(
+          prevPose,
+          targetPoseCurrRef.current,
+          dt,
+          isSoftwareGl,
+        );
+        smoothedPoseCurrRef.current = nextSmoothPose;
+        if (
+          Math.abs(nextSmoothPose.waist.centerX - targetPoseCurrRef.current.waist.centerX) > 0.0015 ||
+          Math.abs(nextSmoothPose.shoulder.halfWidth - targetPoseCurrRef.current.shoulder.halfWidth) > 0.0015
+        ) {
+          needsMore = true;
+        }
+        const uploadPackedPose = (prefix: string, kp: PoseKeypoints) => {
+          const packed = packPoseKeypointsToVec4s(kp);
+          (uniforms[`${prefix}0`].value as THREE.Vector4).set(...packed.b0);
+          (uniforms[`${prefix}1`].value as THREE.Vector4).set(...packed.b1);
+          (uniforms[`${prefix}2`].value as THREE.Vector4).set(...packed.b2);
+          (uniforms[`${prefix}3`].value as THREE.Vector4).set(...packed.b3);
+          (uniforms[`${prefix}4`].value as THREE.Vector4).set(...packed.b4);
+        };
+        uploadPackedPose('uPoseCurr', nextSmoothPose);
+        uploadPackedPose('uPoseAdj', activePoseAdjRef.current);
+        uploadPackedPose('uPoseFrom', activePoseFromRef.current);
 
         if (angleFadeRef.current < 1.0) {
           const fadeRate = presetJumpTargetIdxRef.current !== null ? 5.8 : 7.8;
@@ -1519,11 +2502,27 @@ export const SpatialMirrorStage = forwardRef<
               ? (cur.yaw - tgt.yaw) * 0.45
               : sample.localYaw;
 
-        // Plane 0 (Foreground Subject): gentle <= 4.0° projective yaw ONLY during real multi-angle turns
-        const fgYawRad = effectiveLocalYaw * 0.068 + hx * 0.018;
+        // Wide-angle turn boundary stabilization: softly compresses extreme foreshortening
+        // and drives edge-only anti-jitter filtering + keypoint correspondence warp
+        const turnStab = computeTurnStabilization(
+          effectiveLocalYaw,
+          angularSpeedRef.current,
+          activeHandoffMix,
+          angleFadeRef.current,
+          4.3,
+        );
+
+        // Plane 0 (Foreground Subject): stabilized projective yaw during real multi-angle turns
+        const fgYawRad = turnStab.dampedLocalYaw * 0.24 + hx * 0.018;
         const fgPitchRad = cur.pitch * 0.038 + hy * 0.012;
         fgPerspMat.fromArray(
-          computePerspectiveHomography3x3(fgYawRad, fgPitchRad, 4.3, -hx * 0.0028, -hy * 0.0018),
+          computePerspectiveHomography3x3(
+            fgYawRad,
+            fgPitchRad,
+            turnStab.effectiveFocal,
+            -hx * 0.0028,
+            -hy * 0.0018,
+          ),
         );
 
         // Plane 1 (Stationary Seamless Cyclorama Studio Room): stays rock-solid anchored while the person turns!
@@ -1555,7 +2554,9 @@ export const SpatialMirrorStage = forwardRef<
         );
 
         uniforms.uYaw.value = cur.yaw;
-        uniforms.uLocalYaw.value = sample.localYaw;
+        uniforms.uLocalYaw.value = turnStab.dampedLocalYaw;
+        uniforms.uTurnStability.value = hasRealMultiAngles ? turnStab.edgeStabilizeStrength : 0.0;
+        uniforms.uWarpAlignWeight.value = hasRealMultiAngles ? turnStab.warpAlignmentStrength : 0.0;
         uniforms.uHandoffMix.value = activeHandoffMix;
         uniforms.uHandoffDir.value = sample.handoffDir;
         uniforms.uAngularVel.value = angularSpeedRef.current;
@@ -1563,6 +2564,12 @@ export const SpatialMirrorStage = forwardRef<
         (uniforms.uPan.value as THREE.Vector2).set(cur.panX, cur.panY);
         uniforms.uZoom.value = cur.zoom;
         (uniforms.uLightPos.value as THREE.Vector2).set(cur.lightX, cur.lightY);
+        uniforms.uHeadLockWeight.value =
+          headLockEnabledRef.current &&
+          headRefReadyRef.current &&
+          !isStudioPlateActiveRef.current
+            ? computeHeadLockYawWeight(hasRealMultiAngles ? cur.yaw : 0, activeHandoffMix)
+            : 0.0;
 
         if (scanAnimRef.current.active) {
           scanAnimRef.current.progress = isSoftwareGl
@@ -1572,6 +2579,16 @@ export const SpatialMirrorStage = forwardRef<
           if (scanAnimRef.current.progress >= 1.0) {
             scanAnimRef.current.active = false;
           } else {
+            needsMore = true;
+          }
+        }
+
+        if (sceneMixRef.current < 1.0) {
+          sceneMixRef.current = isSoftwareGl
+            ? 1.0
+            : Math.min(1.0, sceneMixRef.current + dt * 4.4);
+          uniforms.uSceneMix.value = sceneMixRef.current;
+          if (sceneMixRef.current < 1.0) {
             needsMore = true;
           }
         }
@@ -1592,6 +2609,25 @@ export const SpatialMirrorStage = forwardRef<
 
     requestRenderRef.current = requestRender;
 
+    // Immediately load canonical frontal studio identity for zero-cost Identity Head-Lock Fusion
+    loadMirrorAsset(CANONICAL_HEAD_LOCK_IMAGE_URL, (refAsset) => {
+      if (unmounted) return;
+      uniforms.uTexHeadRef.value = refAsset.tex;
+      (uniforms.uHeadRefAnchor.value as THREE.Vector4).set(
+        refAsset.headAnchor.centerX,
+        refAsset.headAnchor.neckY,
+        refAsset.headAnchor.headHeight,
+        refAsset.headAnchor.crownY,
+      );
+      (uniforms.uHeadRefSkin.value as THREE.Vector3).set(
+        refAsset.headAnchor.skinRgb[0],
+        refAsset.headAnchor.skinRgb[1],
+        refAsset.headAnchor.skinRgb[2],
+      );
+      headRefReadyRef.current = true;
+      requestRender();
+    });
+
     const resizeObserver = new ResizeObserver((entries) => {
       const entry = entries[0];
       if (!entry) return;
@@ -1607,6 +2643,7 @@ export const SpatialMirrorStage = forwardRef<
 
     return () => {
       unmounted = true;
+      headRefReadyRef.current = false;
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       clearTimeout(preloadTimer);
@@ -1622,6 +2659,10 @@ export const SpatialMirrorStage = forwardRef<
         tex.dispose();
       }
       swatchCacheRef.current.clear();
+      for (const tex of sceneTexCacheRef.current.values()) {
+        tex.dispose();
+      }
+      sceneTexCacheRef.current.clear();
       pendingLoadsRef.current.clear();
       placeholderTex.dispose();
       emptyMaskTex.dispose();
@@ -1631,17 +2672,20 @@ export const SpatialMirrorStage = forwardRef<
     };
   }, []);
 
-  // 2. Sync Front + Multi-Angle Turntable Assets + Chromatic Fabric Transfer
+  // 2. Sync Front + Multi-Angle Turntable Assets + Chromatic Fabric Transfer + Pinned A/B Baseline
   useEffect(() => {
     const uniforms = uniformsRef.current;
     if (!uniforms) return;
 
     let cancelled = false;
-    const nextUrl = resolvedLook.asset.imageUrl;
-    const hasPreviousLook = currentUrlRef.current.length > 0;
-    const isNewLook = hasPreviousLook && nextUrl !== currentUrlRef.current;
+    const nextUrl = activePrimaryUrl;
+    const nextCompositeKey = activeCompositeKey;
+    const prevLookMeta = currentLookMetaRef.current;
+    const hasPreviousLook = currentCompositeKeyRef.current.length > 0;
+    const isNewPrimary = currentUrlRef.current.length > 0 && nextUrl !== currentUrlRef.current;
+    const isNewComposite = hasPreviousLook && nextCompositeKey !== currentCompositeKeyRef.current;
 
-    if (isNewLook || activeTurntableUrls.length <= 1) {
+    if (isNewPrimary || activeTurntableUrls.length <= 1) {
       lastPrimaryIdxRef.current = -1;
       presetJumpTargetIdxRef.current = null;
       angleFadeRef.current = 1.0;
@@ -1656,52 +2700,221 @@ export const SpatialMirrorStage = forwardRef<
       }
     }
 
+    // Snapshot the ENTIRE active multi-layer composite (upper + lower + shoes) into Baseline A
+    // BEFORE mutating current layer uniforms, whenever ANY layer changes (and A is not locked).
+    let capturedPrevSnapshot = false;
+    const snapshotCurrentCompositeToPrev = (u: Record<string, THREE.IUniform>) => {
+      if (capturedPrevSnapshot || !isNewComposite || baselinePinnedRef.current) return;
+      capturedPrevSnapshot = true;
+      u.uTexPrev.value = u.uTexCurr.value;
+      u.uMaskPrev.value = u.uMaskCurr.value;
+      u.uUseNativeAlphaPrev.value = u.uUseNativeAlpha.value;
+      (u.uHeadPrevAnchor.value as THREE.Vector4).copy(
+        u.uHeadCurrAnchor.value as THREE.Vector4,
+      );
+      (u.uHeadPrevSkin.value as THREE.Vector3).copy(
+        u.uHeadCurrSkin.value as THREE.Vector3,
+      );
+      u.uTexLowerPrev.value = u.uTexLower.value;
+      u.uHasLowerLayerPrev.value = u.uHasLowerLayer.value;
+      (u.uLowerAlignPrev.value as THREE.Vector4).copy(u.uLowerAlign.value as THREE.Vector4);
+      (u.uSpliceParamsPrev.value as THREE.Vector4).copy(u.uSpliceParams.value as THREE.Vector4);
+      u.uTexShoesPrev.value = u.uTexShoes.value;
+      u.uHasShoesLayerPrev.value = u.uHasShoesLayer.value;
+      (u.uShoesAlignPrev.value as THREE.Vector4).copy(u.uShoesAlign.value as THREE.Vector4);
+      setBaselineA({ ...prevLookMeta });
+    };
+
+    const triggerCrossfadeVeil = (u: Record<string, THREE.IUniform>) => {
+      if (isSoftwareGlRef.current) {
+        scanAnimRef.current = { active: false, progress: 1.0 };
+        u.uScanProgress.value = 1.0;
+      } else {
+        scanAnimRef.current = { active: true, progress: 0.0 };
+        u.uScanProgress.value = 0.0;
+      }
+    };
+
+    // Snapshot immediately before updating lower/shoes when only lower/shoes changed on the same primary look
+    if (isNewComposite) {
+      snapshotCurrentCompositeToPrev(uniforms);
+    }
+
+    const syncShoesUniforms = (
+      u: Record<string, THREE.IUniform>,
+      shoesLoaded: CachedMirrorAsset,
+      upperPose: PoseKeypoints,
+      lowerPose: PoseKeypoints | null,
+    ) => {
+      const refPose = lowerPose ?? upperPose;
+      const shoesPose = shoesLoaded.poseKeypoints;
+      const yOff = Math.max(-0.028, Math.min(0.028, shoesPose.soleY - refPose.soleY));
+      u.uTexShoes.value = shoesLoaded.tex;
+      (u.uShoesAlign.value as THREE.Vector4).set(
+        refPose.hem.centerX,
+        shoesPose.hem.centerX,
+        resolvedLook.shoesSpliceY,
+        yOff,
+      );
+      u.uHasShoesLayer.value = 1.0;
+    };
+
     loadMirrorAsset(nextUrl, (asset) => {
       if (cancelled) return;
       const u = uniformsRef.current;
       if (!u) return;
 
-      if (isNewLook && u.uTexCurr.value !== asset.tex) {
-        u.uTexPrev.value = u.uTexCurr.value;
-        u.uMaskPrev.value = u.uMaskCurr.value;
-        u.uUseNativeAlphaPrev.value = u.uUseNativeAlpha.value;
-        u.uTexCurr.value = asset.tex;
-        if (asset.maskTex) u.uMaskCurr.value = asset.maskTex;
-        u.uTexAdj.value = asset.tex;
-        if (asset.maskTex) u.uMaskAdj.value = asset.maskTex;
-        u.uTexFadeFrom.value = asset.tex;
-        if (asset.maskTex) u.uMaskFadeFrom.value = asset.maskTex;
-        u.uUseNativeAlpha.value = asset.hasNativeAlpha ? 1.0 : 0.0;
-        currentUrlRef.current = nextUrl;
-        if (isSoftwareGlRef.current) {
-          scanAnimRef.current = { active: false, progress: 1.0 };
-          u.uScanProgress.value = 1.0;
-        } else {
-          scanAnimRef.current = { active: true, progress: 0.0 };
-          u.uScanProgress.value = 0.0;
-        }
-      } else {
-        u.uTexCurr.value = asset.tex;
-        if (asset.maskTex) u.uMaskCurr.value = asset.maskTex;
-        u.uTexAdj.value = asset.tex;
-        if (asset.maskTex) u.uMaskAdj.value = asset.maskTex;
-        u.uTexFadeFrom.value = asset.tex;
-        if (asset.maskTex) u.uMaskFadeFrom.value = asset.maskTex;
-        u.uUseNativeAlpha.value = asset.hasNativeAlpha ? 1.0 : 0.0;
-        if (!hasPreviousLook) {
-          u.uTexPrev.value = asset.tex;
-          if (asset.maskTex) u.uMaskPrev.value = asset.maskTex;
-          u.uUseNativeAlphaPrev.value = asset.hasNativeAlpha ? 1.0 : 0.0;
-        }
-        currentUrlRef.current = nextUrl;
+      if (isNewComposite) {
+        snapshotCurrentCompositeToPrev(u);
+      }
+
+      u.uTexCurr.value = asset.tex;
+      if (asset.maskTex) u.uMaskCurr.value = asset.maskTex;
+      u.uTexAdj.value = asset.tex;
+      u.uTexFadeFrom.value = asset.tex;
+      u.uUseNativeAlpha.value = asset.hasNativeAlpha ? 1.0 : 0.0;
+      (u.uHeadCurrAnchor.value as THREE.Vector4).set(
+        asset.headAnchor.centerX,
+        asset.headAnchor.neckY,
+        asset.headAnchor.headHeight,
+        asset.headAnchor.crownY,
+      );
+      (u.uHeadCurrSkin.value as THREE.Vector3).set(
+        asset.headAnchor.skinRgb[0],
+        asset.headAnchor.skinRgb[1],
+        asset.headAnchor.skinRgb[2],
+      );
+
+      if (!hasPreviousLook) {
+        u.uTexPrev.value = asset.tex;
+        if (asset.maskTex) u.uMaskPrev.value = asset.maskTex;
+        u.uUseNativeAlphaPrev.value = asset.hasNativeAlpha ? 1.0 : 0.0;
+        (u.uHeadPrevAnchor.value as THREE.Vector4).copy(
+          u.uHeadCurrAnchor.value as THREE.Vector4,
+        );
+        (u.uHeadPrevSkin.value as THREE.Vector3).copy(
+          u.uHeadCurrSkin.value as THREE.Vector3,
+        );
+        u.uHasLowerLayerPrev.value = 0.0;
+        u.uHasShoesLayerPrev.value = 0.0;
+        setBaselineA({
+          compositeKey: nextCompositeKey,
+          url: nextUrl,
+          label: currentLookLabel,
+          paletteHexes: currentPaletteHexes,
+        });
+      }
+
+      targetPoseCurrRef.current = asset.poseKeypoints;
+      smoothedPoseCurrRef.current = smoothPoseKeypoints(
+        smoothedPoseCurrRef.current,
+        asset.poseKeypoints,
+        0,
+        true,
+      );
+      activePoseAdjRef.current = asset.poseKeypoints;
+      activePoseFromRef.current = asset.poseKeypoints;
+      currentUrlRef.current = nextUrl;
+      currentCompositeKeyRef.current = nextCompositeKey;
+      currentLookMetaRef.current = {
+        compositeKey: nextCompositeKey,
+        url: nextUrl,
+        label: currentLookLabel,
+        paletteHexes: currentPaletteHexes,
+      };
+
+      if (isNewComposite) {
+        triggerCrossfadeVeil(u);
       }
 
       if (activeTurntableUrls.length <= 1) {
         turntableFramesRef.current = [];
         u.uHasAngles.value = 0.0;
       }
+
+      // Keep lower-layer & shoes splice alignments synced with updated upper pose keypoints
+      const cachedLower = activeLowerUrl ? assetCacheRef.current.get(activeLowerUrl) : null;
+      if (cachedLower) {
+        const upperPose = asset.poseKeypoints;
+        const lowerPose = cachedLower.poseKeypoints;
+        const yOff = Math.max(-0.032, Math.min(0.032, lowerPose.soleY - upperPose.soleY));
+        (u.uLowerAlign.value as THREE.Vector4).set(
+          upperPose.waist.centerX,
+          lowerPose.waist.centerX,
+          1.0,
+          yOff,
+        );
+        (u.uSpliceParams.value as THREE.Vector4).set(
+          resolvedLook.lowerSpliceY,
+          resolvedLook.lowerSleeveDrop,
+          resolvedLook.lowerCenterOpenWidth,
+          Math.max(0.54, Math.min(0.60, upperPose.waist.y)),
+        );
+      }
+      const cachedShoes = activeShoesUrl ? assetCacheRef.current.get(activeShoesUrl) : null;
+      if (cachedShoes) {
+        syncShoesUniforms(u, cachedShoes, asset.poseKeypoints, cachedLower?.poseKeypoints ?? null);
+      }
       requestRenderRef.current();
     });
+
+    // Load & align independent Lower-Body cutout layer when mixing separates or outerwear+dress
+    if (activeLowerUrl) {
+      (uniforms.uSpliceParams.value as THREE.Vector4).set(
+        resolvedLook.lowerSpliceY,
+        resolvedLook.lowerSleeveDrop,
+        resolvedLook.lowerCenterOpenWidth,
+        Math.max(0.54, Math.min(0.60, targetPoseCurrRef.current.waist.y)),
+      );
+      loadMirrorAsset(activeLowerUrl, (lowerLoaded) => {
+        if (cancelled) return;
+        const u = uniformsRef.current;
+        if (!u) return;
+        u.uTexLower.value = lowerLoaded.tex;
+        const upperPose =
+          assetCacheRef.current.get(nextUrl)?.poseKeypoints ?? targetPoseCurrRef.current;
+        const lowerPose = lowerLoaded.poseKeypoints;
+        const yOff = Math.max(-0.032, Math.min(0.032, lowerPose.soleY - upperPose.soleY));
+        (u.uLowerAlign.value as THREE.Vector4).set(
+          upperPose.waist.centerX,
+          lowerPose.waist.centerX,
+          1.0,
+          yOff,
+        );
+        (u.uSpliceParams.value as THREE.Vector4).set(
+          resolvedLook.lowerSpliceY,
+          resolvedLook.lowerSleeveDrop,
+          resolvedLook.lowerCenterOpenWidth,
+          Math.max(0.54, Math.min(0.60, upperPose.waist.y)),
+        );
+        u.uHasLowerLayer.value = 1.0;
+        const cachedShoes = activeShoesUrl ? assetCacheRef.current.get(activeShoesUrl) : null;
+        if (cachedShoes) {
+          syncShoesUniforms(u, cachedShoes, upperPose, lowerPose);
+        }
+        requestRenderRef.current();
+      });
+    } else {
+      uniforms.uHasLowerLayer.value = 0.0;
+    }
+
+    // Load & align independent 3rd-Layer Real-Photo Shoes cutout strictly below ankle/cuff seam
+    if (activeShoesUrl) {
+      loadMirrorAsset(activeShoesUrl, (shoesLoaded) => {
+        if (cancelled) return;
+        const u = uniformsRef.current;
+        if (!u) return;
+        const upperPose =
+          assetCacheRef.current.get(nextUrl)?.poseKeypoints ?? targetPoseCurrRef.current;
+        const lowerPose = activeLowerUrl
+          ? (assetCacheRef.current.get(activeLowerUrl)?.poseKeypoints ?? null)
+          : null;
+        syncShoesUniforms(u, shoesLoaded, upperPose, lowerPose);
+        requestRenderRef.current();
+      });
+    } else {
+      uniforms.uHasShoesLayer.value = 0.0;
+    }
 
     // Load & GPU-initialize ALL multi-angle studio cutouts progressively so clicking any angle responds immediately
     if (activeTurntableUrls.length > 1) {
@@ -1731,7 +2944,7 @@ export const SpatialMirrorStage = forwardRef<
         uniforms.uHasAngles.value = 1.0;
         requestRenderRef.current();
       } else {
-        if (isNewLook) {
+        if (isNewPrimary) {
           turntableFramesRef.current = [];
           uniforms.uHasAngles.value = 0.0;
         }
@@ -1777,13 +2990,46 @@ export const SpatialMirrorStage = forwardRef<
         .convertLinearToSRGB();
     }
 
+    // Single source of truth for outerwear hem boundary directly from wardrobeLogic
     const outerId = resolvedLook.asset.outerwearId;
-    uniforms.uOuterBottomY.value =
-      outerId === 'camel-wool-coat' || outerId === 'sage-storm-trench'
-        ? 0.22
-        : outerId === 'charcoal-arch-blazer'
-          ? 0.42
-          : 0.48;
+    uniforms.uOuterBottomY.value = resolvedLook.lowerSpliceY;
+
+    // Guard against bottom color tint bleeding onto matching-suit blazers/sleeves
+    // (e.g. mocha suit blazer + indigo denim trousers, or ivory linen suit).
+    const outerSrcHex = resolvedLook.asset.sourceColors.outerwear;
+    const bottomSrcHex = (resolvedLook.lowerAsset ?? resolvedLook.asset).sourceColors.bottom;
+    const isOuterUntinted =
+      Boolean(outerId) &&
+      resolvedLook.tintZone !== 'outerwear' &&
+      resolvedLook.secondaryTintZone !== 'outerwear';
+    const isBottomTinted =
+      resolvedLook.tintZone === 'bottom' || resolvedLook.secondaryTintZone === 'bottom';
+    let sameColorSuitGuard = 0.0;
+    if (!resolvedLook.lowerAsset && isOuterUntinted && isBottomTinted && outerSrcHex && bottomSrcHex) {
+      const cOuter = new THREE.Color(outerSrcHex);
+      const cBot = new THREE.Color(bottomSrcHex);
+      const rgbDist = Math.hypot(
+        cOuter.r - cBot.r,
+        cOuter.g - cBot.g,
+        cOuter.b - cBot.b,
+      );
+      if (rgbDist < 0.28) {
+        sameColorSuitGuard = 1.0;
+      }
+    }
+    uniforms.uBottomSleeveGuard.value = sameColorSuitGuard;
+
+    // Detect whether active footwear is light-colored (e.g. ivory sneakers) so residual beige plinth cleanup never touches white shoes
+    const wornShoes = wornList.find((g) => g.category === 'shoes');
+    let shoesAreLight = 0.0;
+    if (wornShoes) {
+      const sc = new THREE.Color(wornShoes.primaryColor);
+      const shoeLum = sc.r * 0.299 + sc.g * 0.587 + sc.b * 0.114;
+      if (shoeLum > 0.58) shoesAreLight = 1.0;
+    } else if (resolvedLook.asset.id === 'cardigan-look') {
+      shoesAreLight = 1.0;
+    }
+    uniforms.uShoesAreLight.value = shoesAreLight;
 
     const sheenByFabric: Record<Garment['fabric'], number> = {
       silk: 0.85,
@@ -1809,7 +3055,9 @@ export const SpatialMirrorStage = forwardRef<
     const hasMetallicDetail = wornList.some(
       (g) =>
         g.sourceModule === 'huashang' ||
-        /织金|提花|盘扣|丝绒|双排扣|皮衣|机车/.test(g.name) ||
+        /织金|提花|盘扣|丝绒|天鹅绒|双排扣|皮衣|漆皮|机车|宋锦|金扣|粗花呢|鎏金|织锦|竹影|珍珠|香云纱|苏绣|褙子|旗装|祥云/.test(
+          g.name,
+        ) ||
         g.fabric === 'leather',
     );
     const hasFluidDrape = wornList.some(
@@ -1865,7 +3113,17 @@ export const SpatialMirrorStage = forwardRef<
     return () => {
       cancelled = true;
     };
-  }, [resolvedLook, activeTurntableUrls, wornList]);
+  }, [
+    resolvedLook,
+    activePrimaryUrl,
+    activeLowerUrl,
+    activeShoesUrl,
+    activeCompositeKey,
+    activeTurntableUrls,
+    wornList,
+    currentLookLabel,
+    currentPaletteHexes,
+  ]);
 
   // 3. Sync Body Calibration Sliders, Skin/Hair Tone, Lighting Mood & Split Divider
   useEffect(() => {
@@ -1875,8 +3133,10 @@ export const SpatialMirrorStage = forwardRef<
     const scales = computeBodyRigScales(profile);
     uniforms.uHeightScale.value = scales.heightScale;
     uniforms.uShoulderScale.value = scales.shoulderScale;
+    uniforms.uChestScale.value = scales.chestScale;
     uniforms.uWaistScale.value = scales.waistScale;
     uniforms.uHipScale.value = scales.hipScale;
+    uniforms.uSleeveScale.value = scales.sleeveScale;
 
     (uniforms.uSkinTone.value as THREE.Color)
       .set(profile.skinToneHex)
@@ -1894,8 +3154,10 @@ export const SpatialMirrorStage = forwardRef<
   }, [
     profile.heightCm,
     profile.shoulderCm,
+    profile.chestCm,
     profile.waistCm,
     profile.hipCm,
+    profile.sleeveCm,
     profile.skinToneHex,
     profile.hairColorHex,
     lightingMood,
@@ -1912,7 +3174,14 @@ export const SpatialMirrorStage = forwardRef<
     setRulerFlash(true);
     const timer = window.setTimeout(() => setRulerFlash(false), 2400);
     return () => window.clearTimeout(timer);
-  }, [profile.heightCm, profile.shoulderCm, profile.waistCm, profile.hipCm]);
+  }, [
+    profile.heightCm,
+    profile.shoulderCm,
+    profile.chestCm,
+    profile.waistCm,
+    profile.hipCm,
+    profile.sleeveCm,
+  ]);
 
   // 4. Sync Optical Loupe Uniform
   useEffect(() => {
@@ -1926,6 +3195,118 @@ export const SpatialMirrorStage = forwardRef<
     );
     requestRenderRef.current();
   }, [loupeEnabled, loupePos]);
+
+  // 4.5 Sync Real-Time Analog Film Look Uniforms
+  useEffect(() => {
+    const uniforms = uniformsRef.current;
+    if (!uniforms) return;
+    const active = isFilmLookActive(activeFilmLook);
+    uniforms.uFilmActive.value = active ? 1.0 : 0.0;
+    const resolved = resolveFilmUniformData(activeFilmLook);
+    (uniforms.uFilmParams.value as THREE.Vector4).set(
+      resolved.params[0],
+      resolved.params[1],
+      resolved.params[2],
+      resolved.params[3],
+    );
+    (uniforms.uFilmTone.value as THREE.Vector4).set(
+      resolved.tone[0],
+      resolved.tone[1],
+      resolved.tone[2],
+      resolved.tone[3],
+    );
+    (uniforms.uFilmShadowTint.value as THREE.Vector3).set(
+      resolved.shadowTint[0],
+      resolved.shadowTint[1],
+      resolved.shadowTint[2],
+    );
+    (uniforms.uFilmHighlightTint.value as THREE.Vector3).set(
+      resolved.highlightTint[0],
+      resolved.highlightTint[1],
+      resolved.highlightTint[2],
+    );
+    requestRenderRef.current();
+  }, [activeFilmLook]);
+
+  // 4.6 Trigger re-render immediately when user toggles Identity Head-Lock or studio plate mode
+  useEffect(() => {
+    headLockEnabledRef.current = headLockEnabled;
+    requestRenderRef.current();
+  }, [headLockEnabled, isStudioPlateActive]);
+
+  // 4.7 Load & Smoothly Crossfade Independent Architectural Studio Scene (100% invariant when changing garments!)
+  useEffect(() => {
+    const u = uniformsRef.current;
+    if (!u) return;
+
+    let cancelled = false;
+    const spec = activeSceneSpec;
+    const isInitialScene = lastSceneIdRef.current === null;
+    const sceneChanged = !isInitialScene && lastSceneIdRef.current !== spec.id;
+
+    (u.uSceneAmbient.value as THREE.Vector3).set(...spec.ambientRgb);
+    (u.uSceneFloorBounce.value as THREE.Vector3).set(...spec.floorBounceRgb);
+    (u.uSceneMetrics.value as THREE.Vector4).set(
+      spec.sceneDarkness,
+      spec.shadowStrength,
+      spec.floorPivotY,
+      0.0,
+    );
+
+    const applySceneTexture = (tex: THREE.Texture | null) => {
+      if (cancelled) return;
+      const uniforms = uniformsRef.current;
+      if (!uniforms) return;
+
+      if (sceneChanged) {
+        uniforms.uTexScenePrev.value = uniforms.uTexSceneCurr.value;
+        uniforms.uHasScenePrev.value = uniforms.uHasSceneCurr.value;
+        sceneMixRef.current = isSoftwareGlRef.current ? 1.0 : 0.0;
+        uniforms.uSceneMix.value = sceneMixRef.current;
+      } else {
+        sceneMixRef.current = 1.0;
+        uniforms.uSceneMix.value = 1.0;
+      }
+
+      if (tex) {
+        uniforms.uTexSceneCurr.value = tex;
+        uniforms.uHasSceneCurr.value = 1.0;
+        if (isInitialScene) {
+          uniforms.uTexScenePrev.value = tex;
+          uniforms.uHasScenePrev.value = 1.0;
+        }
+      } else {
+        uniforms.uHasSceneCurr.value = 0.0;
+        if (isInitialScene) {
+          uniforms.uHasScenePrev.value = 0.0;
+        }
+      }
+      lastSceneIdRef.current = spec.id;
+      requestRenderRef.current();
+    };
+
+    if (spec.imageUrl) {
+      loadSceneTexture(spec.imageUrl, (loadedTex) => applySceneTexture(loadedTex));
+    } else {
+      applySceneTexture(null);
+    }
+
+    // Lazily pre-warm the remaining architectural scene plates for instant 0ms switching
+    const prewarmTimer = window.setTimeout(() => {
+      for (const sid of STUDIO_SCENE_ORDER) {
+        const url = STUDIO_SCENES[sid].imageUrl;
+        const resolved = resolveStudioSceneImageUrl(url);
+        if (url && resolved && !sceneTexCacheRef.current.has(resolved)) {
+          loadSceneTexture(url);
+        }
+      }
+    }, 900);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(prewarmTimer);
+    };
+  }, [activeSceneSpec]);
 
   // 5. Native Wheel Zoom & Keyboard Turntable Controls
   useEffect(() => {
@@ -1943,6 +3324,13 @@ export const SpatialMirrorStage = forwardRef<
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
+      if (e.key === 'Escape') {
+        setActiveCalloutCat(null);
+        setFilmPanelOpen(false);
+        setScenePanelOpen(false);
+        return;
+      }
+
       if (e.key === 'ArrowLeft') {
         if (turntableFramesRef.current.length <= 1) return;
         autoTurnRef.current = false;
@@ -1950,9 +3338,13 @@ export const SpatialMirrorStage = forwardRef<
         presetJumpTargetIdxRef.current = null;
         momentumActiveRef.current = false;
         velocityRef.current = { yaw: 0, panX: 0, panY: 0 };
+        const step = is360LoopRef.current ? 0.4 : 0.25;
+        const nextYaw = is360LoopRef.current
+          ? wrapYaw360(targetViewRef.current.yaw - step)
+          : Math.max(-1, targetViewRef.current.yaw - step);
         targetViewRef.current = {
           ...targetViewRef.current,
-          yaw: Math.max(-1, targetViewRef.current.yaw - 0.25),
+          yaw: nextYaw,
         };
         requestRenderRef.current();
         syncHudThrottled(true);
@@ -1963,9 +3355,13 @@ export const SpatialMirrorStage = forwardRef<
         presetJumpTargetIdxRef.current = null;
         momentumActiveRef.current = false;
         velocityRef.current = { yaw: 0, panX: 0, panY: 0 };
+        const step = is360LoopRef.current ? 0.4 : 0.25;
+        const nextYaw = is360LoopRef.current
+          ? wrapYaw360(targetViewRef.current.yaw + step)
+          : Math.min(1, targetViewRef.current.yaw + step);
         targetViewRef.current = {
           ...targetViewRef.current,
-          yaw: Math.min(1, targetViewRef.current.yaw + 0.25),
+          yaw: nextYaw,
         };
         requestRenderRef.current();
         syncHudThrottled(true);
@@ -1976,6 +3372,44 @@ export const SpatialMirrorStage = forwardRef<
         momentumActiveRef.current = false;
         velocityRef.current = { yaw: 0, panX: 0, panY: 0 };
         targetViewRef.current = { ...INITIAL_MIRROR_VIEW };
+        requestRenderRef.current();
+        syncHudThrottled(true);
+      } else if (e.key === ' ') {
+        if (turntableFramesRef.current.length <= 1) return;
+        e.preventDefault();
+        const next = !autoTurnRef.current;
+        autoTurnRef.current = next;
+        setAutoTurn(next);
+        presetJumpTargetIdxRef.current = null;
+        momentumActiveRef.current = false;
+        velocityRef.current = { yaw: 0, panX: 0, panY: 0 };
+        if (next) {
+          if (is360LoopRef.current) {
+            autoTurnTimeRef.current = targetViewRef.current.yaw / 0.22;
+          } else {
+            const clamped = Math.max(-1, Math.min(1, targetViewRef.current.yaw / 0.96));
+            autoTurnTimeRef.current = Math.asin(clamped) / 0.62;
+          }
+          requestRenderRef.current();
+        } else {
+          syncHudThrottled(true);
+        }
+      } else if (e.key === 'l' || e.key === 'L') {
+        setLoupeEnabled((prev) => {
+          const next = !prev;
+          setLoupePos((pos) => ({
+            x: pos.visible ? pos.x : 0.5,
+            y: pos.visible ? pos.y : 0.46,
+            visible: next,
+          }));
+          return next;
+        });
+      } else if (e.key === '+' || e.key === '=') {
+        targetViewRef.current = applyWheelZoom(targetViewRef.current, -140);
+        requestRenderRef.current();
+        syncHudThrottled(true);
+      } else if (e.key === '-' || e.key === '_') {
+        targetViewRef.current = applyWheelZoom(targetViewRef.current, 140);
         requestRenderRef.current();
         syncHudThrottled(true);
       }
@@ -2007,8 +3441,12 @@ export const SpatialMirrorStage = forwardRef<
     momentumActiveRef.current = false;
     velocityRef.current = { yaw: 0, panX: 0, panY: 0 };
     if (next) {
-      const clamped = Math.max(-1, Math.min(1, targetViewRef.current.yaw / 0.96));
-      autoTurnTimeRef.current = Math.asin(clamped) / 0.62;
+      if (is360Loop) {
+        autoTurnTimeRef.current = targetViewRef.current.yaw / 0.22;
+      } else {
+        const clamped = Math.max(-1, Math.min(1, targetViewRef.current.yaw / 0.96));
+        autoTurnTimeRef.current = Math.asin(clamped) / 0.62;
+      }
       requestRenderRef.current();
     } else {
       syncHudThrottled(true);
@@ -2019,7 +3457,9 @@ export const SpatialMirrorStage = forwardRef<
     stopMotion();
     const frames = turntableFramesRef.current;
     presetJumpTargetIdxRef.current =
-      frames.length > 1 ? resolveTurntableSample(0, frames.length, 0).primaryIndex : null;
+      frames.length > 1
+        ? resolveTurntableSample(0, frames.length, 0, is360Loop).primaryIndex
+        : null;
     targetViewRef.current = { ...INITIAL_MIRROR_VIEW };
     requestRenderRef.current();
     syncHudThrottled(true);
@@ -2042,7 +3482,7 @@ export const SpatialMirrorStage = forwardRef<
     presetJumpTargetIdxRef.current = null;
     targetViewRef.current = {
       ...targetViewRef.current,
-      yaw: nextYaw,
+      yaw: is360Loop ? wrapYaw360(nextYaw) : nextYaw,
     };
     requestRenderRef.current();
     syncHudThrottled(true);
@@ -2053,31 +3493,136 @@ export const SpatialMirrorStage = forwardRef<
     stopMotion();
     const angleCount = Math.max(activeTurntableUrls.length, turntableFramesRef.current.length);
     if (angleCount > 1) {
-      const destSample = resolveTurntableSample(nextYaw, angleCount, 0);
+      const destSample = resolveTurntableSample(nextYaw, angleCount, 0, is360Loop);
       presetJumpTargetIdxRef.current = destSample.primaryIndex;
     } else {
       presetJumpTargetIdxRef.current = null;
     }
     targetViewRef.current = {
       ...targetViewRef.current,
-      yaw: nextYaw,
+      yaw: is360Loop ? wrapYaw360(nextYaw) : nextYaw,
     };
     requestRenderRef.current();
     syncHudThrottled(true);
   };
 
+  const handlePinCurrentAsBaselineA = () => {
+    const u = uniformsRef.current;
+    if (u) {
+      u.uTexPrev.value = u.uTexCurr.value;
+      u.uMaskPrev.value = u.uMaskCurr.value;
+      u.uUseNativeAlphaPrev.value = u.uUseNativeAlpha.value;
+      (u.uHeadPrevAnchor.value as THREE.Vector4).copy(
+        u.uHeadCurrAnchor.value as THREE.Vector4,
+      );
+      (u.uHeadPrevSkin.value as THREE.Vector3).copy(
+        u.uHeadCurrSkin.value as THREE.Vector3,
+      );
+      u.uTexLowerPrev.value = u.uTexLower.value;
+      u.uHasLowerLayerPrev.value = u.uHasLowerLayer.value;
+      (u.uLowerAlignPrev.value as THREE.Vector4).copy(u.uLowerAlign.value as THREE.Vector4);
+      (u.uSpliceParamsPrev.value as THREE.Vector4).copy(u.uSpliceParams.value as THREE.Vector4);
+      u.uTexShoesPrev.value = u.uTexShoes.value;
+      u.uHasShoesLayerPrev.value = u.uHasShoesLayer.value;
+      (u.uShoesAlignPrev.value as THREE.Vector4).copy(u.uShoesAlign.value as THREE.Vector4);
+      requestRenderRef.current();
+    }
+    const pinnedMeta: BaselineMeta = {
+      compositeKey: activeCompositeKey,
+      url: activePrimaryUrl,
+      label: currentLookLabel,
+      paletteHexes: currentPaletteHexes,
+    };
+    setBaselineA(pinnedMeta);
+    setBaselinePinned(true);
+    baselinePinnedRef.current = true;
+  };
+
+  const handleToggleSplitMode = () => {
+    setSplitMode((prev) => {
+      const next = !prev;
+      if (next) {
+        setActiveCalloutCat(null);
+        // If Baseline A matches current multi-layer look (no previous switch yet), proactively lock current look as Baseline A
+        if (!baselineA || baselineA.compositeKey === activeCompositeKey) {
+          handlePinCurrentAsBaselineA();
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleToggleLoupe = () => {
+    setLoupeEnabled((prev) => {
+      const next = !prev;
+      if (next) {
+        setActiveCalloutCat(null);
+        setLoupePos((pos) => ({
+          x: pos.visible ? pos.x : 0.5,
+          y: pos.visible ? pos.y : 0.46,
+          visible: true,
+        }));
+      } else {
+        loupeDraggingRef.current = false;
+        setLoupePos((pos) => ({ ...pos, visible: false }));
+      }
+      return next;
+    });
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Ignore clicks on buttons/inputs inside the dock or overlays
-    if ((e.target as HTMLElement).closest('button, input')) return;
+    // Ignore clicks on buttons/inputs/callout popovers inside the dock or overlays
+    if ((e.target as HTMLElement).closest('button, input, [data-callout-popover="true"]')) return;
+
+    if (activeCalloutCat) {
+      setActiveCalloutCat(null);
+    }
 
     const rect = stageBoxRef.current?.getBoundingClientRect();
     if (!rect) return;
 
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic events without active pointerId
+    }
+
+    // Two-finger pinch-to-zoom + midpoint pan (mobile multi-touch ergonomics)
+    if (activePointersRef.current.size >= 2) {
+      stopMotion();
+      presetJumpTargetIdxRef.current = null;
+      dragStateRef.current.active = false;
+      dragStateRef.current.pointerId = null;
+      loupeDraggingRef.current = false;
+      setIsDragging(false);
+
+      const pts = Array.from(activePointersRef.current.values());
+      const dx = pts[1].x - pts[0].x;
+      const dy = pts[1].y - pts[0].y;
+      pinchStateRef.current = {
+        active: true,
+        lastDist: Math.max(10, Math.hypot(dx, dy)),
+        lastMidX: (pts[0].x + pts[1].x) * 0.5,
+        lastMidY: (pts[0].y + pts[1].y) * 0.5,
+      };
+      return;
+    }
+
     stopMotion();
     presetJumpTargetIdxRef.current = null;
 
+    const nx = Math.max(0.04, Math.min(0.96, (e.clientX - rect.left) / rect.width));
+    const ny = Math.max(0.04, Math.min(0.96, (e.clientY - rect.top) / rect.height));
+
+    // When 2.4x optical loupe is active, press/drag directly positions the loupe on both touch & mouse
+    if (loupeEnabled && !splitMode) {
+      loupeDraggingRef.current = true;
+      setLoupePos({ x: nx, y: ny, visible: true });
+      return;
+    }
+
     if (splitMode) {
-      const nx = (e.clientX - rect.left) / rect.width;
       setSplitX(Math.min(0.85, Math.max(0.15, nx)));
     }
 
@@ -2091,20 +3636,54 @@ export const SpatialMirrorStage = forwardRef<
       forcePan,
     };
     setIsDragging(true);
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      // Ignore synthetic events without active pointerId
-    }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const rect = stageBoxRef.current?.getBoundingClientRect();
     if (!rect) return;
-    const nx = (e.clientX - rect.left) / rect.width;
-    const ny = (e.clientY - rect.top) / rect.height;
 
-    if (dragStateRef.current.active) {
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    // Active two-finger pinch-to-zoom & pan
+    if (pinchStateRef.current.active && activePointersRef.current.size >= 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+      const midX = (pts[0].x + pts[1].x) * 0.5;
+      const midY = (pts[0].y + pts[1].y) * 0.5;
+      const scaleRatio = dist / Math.max(10, pinchStateRef.current.lastDist);
+      const midDxNorm = (midX - pinchStateRef.current.lastMidX) / rect.width;
+      const midDyNorm = (midY - pinchStateRef.current.lastMidY) / rect.height;
+
+      pinchStateRef.current = {
+        active: true,
+        lastDist: dist,
+        lastMidX: midX,
+        lastMidY: midY,
+      };
+
+      targetViewRef.current = applyPinchGesture(
+        targetViewRef.current,
+        scaleRatio,
+        midDxNorm,
+        midDyNorm,
+      );
+      requestRenderRef.current();
+      syncHudThrottled(false);
+      return;
+    }
+
+    const nx = Math.max(0.04, Math.min(0.96, (e.clientX - rect.left) / rect.width));
+    const ny = Math.max(0.04, Math.min(0.96, (e.clientY - rect.top) / rect.height));
+
+    // Direct touch/mouse loupe glide when 2.4x fabric loupe is active
+    if (loupeEnabled && !splitMode && (loupeDraggingRef.current || e.pointerType === 'mouse')) {
+      setLoupePos({ x: nx, y: ny, visible: true });
+      if (loupeDraggingRef.current) return;
+    }
+
+    if (dragStateRef.current.active && dragStateRef.current.pointerId === e.pointerId) {
       const now = performance.now();
       const dtSec = Math.max(0.008, Math.min(0.08, (now - dragStateRef.current.lastTimeMs) / 1000));
       const dxNorm = (e.clientX - dragStateRef.current.lastX) / rect.width;
@@ -2128,11 +3707,12 @@ export const SpatialMirrorStage = forwardRef<
           dyNorm,
           effectiveMode,
           dragStateRef.current.forcePan,
+          is360Loop,
         );
         targetViewRef.current = next;
 
-        // Smooth instantaneous drag velocity for natural flick momentum on release
-        const instYaw = (next.yaw - prev.yaw) / dtSec;
+        // Smooth instantaneous drag velocity (shortest-arc across ±1 seam for 360° loops)
+        const instYaw = shortestYawDelta(prev.yaw, next.yaw, is360Loop) / dtSec;
         const instPanX = (next.panX - prev.panX) / dtSec;
         const instPanY = (next.panY - prev.panY) / dtSec;
         velocityRef.current = {
@@ -2144,22 +3724,29 @@ export const SpatialMirrorStage = forwardRef<
         requestRenderRef.current();
         syncHudThrottled(false);
       }
-    } else {
-      // Subtle passive hover parallax when not actively dragging
+    } else if (e.pointerType === 'mouse') {
+      // Subtle passive hover parallax on desktop mouse
       targetHoverRef.current = {
         x: (nx - 0.5) * 2,
         y: (ny - 0.5) * 2,
       };
       requestRenderRef.current();
     }
-
-    if (loupeEnabled) {
-      setLoupePos({ x: nx, y: ny, visible: true });
-    }
   };
 
   const endPointerDrag = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (dragStateRef.current.active) {
+    activePointersRef.current.delete(e.pointerId);
+
+    if (pinchStateRef.current.active && activePointersRef.current.size < 2) {
+      pinchStateRef.current.active = false;
+      syncHudThrottled(true);
+    }
+
+    if (loupeDraggingRef.current) {
+      loupeDraggingRef.current = false;
+    }
+
+    if (dragStateRef.current.active && dragStateRef.current.pointerId === e.pointerId) {
       const idleMs = performance.now() - dragStateRef.current.lastTimeMs;
       dragStateRef.current.active = false;
       setIsDragging(false);
@@ -2177,6 +3764,7 @@ export const SpatialMirrorStage = forwardRef<
           targetViewRef.current.yaw,
           hasMultiAngle,
           activeTurntableUrls.length,
+          is360Loop,
         );
         if (settledYaw !== targetViewRef.current.yaw) {
           targetViewRef.current = { ...targetViewRef.current, yaw: settledYaw };
@@ -2185,14 +3773,13 @@ export const SpatialMirrorStage = forwardRef<
       }
 
       syncHudThrottled(true);
-      if (dragStateRef.current.pointerId !== null) {
-        try {
-          e.currentTarget.releasePointerCapture(dragStateRef.current.pointerId);
-        } catch {
-          // Ignore if already released
-        }
-        dragStateRef.current.pointerId = null;
-      }
+      dragStateRef.current.pointerId = null;
+    }
+
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore if already released
     }
   };
 
@@ -2200,16 +3787,29 @@ export const SpatialMirrorStage = forwardRef<
     endPointerDrag(e);
     targetHoverRef.current = { x: 0, y: 0 };
     requestRenderRef.current();
-    setLoupePos((prev) => ({ ...prev, visible: false }));
+    if (e.pointerType === 'mouse') {
+      setLoupePos((prev) => ({ ...prev, visible: false }));
+    }
   };
 
-  const isDarkStage = LIGHTING_META[lightingMood].isDarkStage;
+  const isDarkStage = LIGHTING_META[lightingMood].isDarkStage || activeSceneSpec.isDarkScene;
   const turntable = computeTurntableWeights(
     hudView.yaw,
     hasMultiAngle,
     activeTurntableUrls.length,
+    activeTurntableAngles,
+    is360Loop,
+  );
+  const activeAngleSample = resolveTurntableSample(
+    hudView.yaw,
+    activeTurntableUrls.length,
+    0,
+    is360Loop,
   );
   const viewModified = isMirrorViewModified(hudView);
+  const baselineMatchesCurrent = Boolean(
+    baselineA && baselineA.compositeKey === activeCompositeKey,
+  );
 
   const calloutAnchors = useMemo(() => {
     const slots: Array<{ garment: Garment; topPct: string; side: 'left' | 'right' }> = [];
@@ -2226,6 +3826,21 @@ export const SpatialMirrorStage = forwardRef<
     if (shoes) slots.push({ garment: shoes, topPct: '74%', side: 'right' });
     return slots;
   }, [wornList]);
+
+  const activeCalloutGarment = useMemo(
+    () => (activeCalloutCat ? wornList.find((g) => g.category === activeCalloutCat) ?? null : null),
+    [activeCalloutCat, wornList],
+  );
+
+  const activeCalloutAlternatives = useMemo(() => {
+    if (!activeCalloutCat || !activeCalloutGarment) return [];
+    return wardrobe.filter(
+      (g) =>
+        g.category === activeCalloutCat &&
+        g.id !== activeCalloutGarment.id &&
+        g.status !== 'stored',
+    );
+  }, [activeCalloutCat, activeCalloutGarment, wardrobe]);
 
   const cursorClass = loupeEnabled
     ? 'cursor-crosshair'
@@ -2341,8 +3956,11 @@ export const SpatialMirrorStage = forwardRef<
       }`}
       data-testid="spatial-mirror-stage"
       data-lighting={lightingMood}
+      data-scene={activeSceneId}
       data-material-profile={garmentOpticalProfile.id}
       data-look={resolvedLook.asset.id}
+      data-360-loop={is360Loop ? 'true' : 'false'}
+      data-studio-plate={isStudioPlateActive ? 'true' : 'false'}
       data-mode={interactMode}
       data-yaw={hudView.yaw.toFixed(2)}
       data-pan-x={hudView.panX.toFixed(2)}
@@ -2356,17 +3974,67 @@ export const SpatialMirrorStage = forwardRef<
       data-backdrop-dof="true"
     >
       {/* Dedicated isolated WebGL 2.5D/3D Spatial Mirror Mount */}
-      <div ref={mountRef} className={`absolute inset-0 w-full h-full ${cursorClass}`} />
+      <div
+        ref={mountRef}
+        className={`absolute inset-0 w-full h-full ${cursorClass} ${webglFallback ? 'hidden' : ''}`}
+      />
 
-      {/* Resilient High-Res Fallback if WebGL unavailable */}
-      {webglFallback && (
-        <img
-          src={resolvedLook.asset.imageUrl}
-          alt={resolvedLook.asset.label}
-          referrerPolicy="no-referrer"
-          className="absolute inset-0 w-full h-full object-contain"
-        />
-      )}
+      {/* Fixed-Scene Multi-Layer Cutout Fallback Compositor (guarantees 100% fixed scene + cutout splicing even if WebGL is unavailable or context-lost) */}
+      {webglFallback && (() => {
+        const sceneBgUrl = resolveStudioSceneImageUrl(activeSceneSpec.imageUrl);
+        const primaryCutout = resolveStudioCutoutUrl(activePrimaryUrl);
+        const lowerCutout = activeLowerUrl ? resolveStudioCutoutUrl(activeLowerUrl) : null;
+        const shoesCutout = activeShoesUrl ? resolveStudioCutoutUrl(activeShoesUrl) : null;
+        const lowerTopClipPct = Math.round((1 - resolvedLook.lowerSpliceY) * 100);
+        const shoesTopClipPct = Math.round((1 - resolvedLook.shoesSpliceY) * 100);
+        return (
+          <div
+            className="absolute inset-0 w-full h-full overflow-hidden"
+            style={{ background: activeSceneSpec.fallbackGradient }}
+          >
+            {sceneBgUrl && (
+              <img
+                src={sceneBgUrl}
+                alt={activeSceneSpec.label}
+                referrerPolicy="no-referrer"
+                className="absolute inset-0 w-full h-full object-cover object-bottom"
+              />
+            )}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute left-1/2 bottom-[8%] -translate-x-1/2 w-[34%] h-[5%] rounded-full bg-black/28 blur-[12px]"
+            />
+            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+              <div className="relative h-full aspect-[3/4] max-w-full">
+                <img
+                  src={primaryCutout.url}
+                  alt={resolvedLook.asset.label}
+                  referrerPolicy="no-referrer"
+                  className="absolute inset-0 w-full h-full object-contain drop-shadow-[0_14px_22px_rgba(18,16,12,0.18)]"
+                />
+                {lowerCutout && (
+                  <img
+                    src={lowerCutout.url}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    style={{ clipPath: `inset(${lowerTopClipPct}% 0 0 0)` }}
+                    className="absolute inset-0 w-full h-full object-contain"
+                  />
+                )}
+                {shoesCutout && (
+                  <img
+                    src={shoesCutout.url}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    style={{ clipPath: `inset(${shoesTopClipPct}% 0 0 0)` }}
+                    className="absolute inset-0 w-full h-full object-contain"
+                  />
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Synchronized Garment Optical Lighting Mask Layer (tracks lightingMood, key light & fabric finish; NO backdrop-filter) */}
       <div
@@ -2420,11 +4088,27 @@ export const SpatialMirrorStage = forwardRef<
             {profile.displayName}
             <span className="mx-1.5 opacity-40">·</span>
             <span className="opacity-80">
-              {hasMultiAngle ? turntable.angleLabel : '正面实拍'}
+              {isStudioPlateActive
+                ? '影棚精修成片'
+                : hasMultiAngle
+                  ? turntable.angleLabel
+                  : '正面实拍'}
             </span>
             <span className="mx-1.5 opacity-40">·</span>
-            <span className={hasMultiAngle ? 'text-[#8E6F3E] font-medium' : 'opacity-65'}>
-              {hasMultiAngle ? `${activeTurntableUrls.length} 视角` : '单视角'}
+            <span
+              className={
+                isStudioPlateActive || hasMultiAngle
+                  ? 'text-[#8E6F3E] font-medium'
+                  : 'opacity-65'
+              }
+            >
+              {isStudioPlateActive
+                ? studioPlateOverride?.gradeLabel
+                : is360Loop
+                  ? '360° 环绕'
+                  : hasMultiAngle
+                    ? `${activeTurntableUrls.length} 视角`
+                    : '单视角'}
             </span>
             <span className="mx-1.5 opacity-40">·</span>
             <span className="font-mono-num opacity-75">
@@ -2436,6 +4120,8 @@ export const SpatialMirrorStage = forwardRef<
             {profile.hipCm}
             <span className="mx-1.5 opacity-40">·</span>
             <span className="font-sans">{garmentOpticalProfile.label}</span>
+            <span className="mx-1.5 opacity-40">·</span>
+            <span className="font-sans">{activeSceneSpec.shortLabel}</span>
           </p>
         </div>
 
@@ -2457,40 +4143,152 @@ export const SpatialMirrorStage = forwardRef<
         )}
       </div>
 
-      {/* Top-Right Active Custom Scanned Fabric Transfer Indicator (supports simultaneous dual zones) */}
-      {(resolvedLook.tintGarmentName || resolvedLook.secondaryGarmentName) && (
+      {/* Top-Right Studio Plate Switchback OR Active Custom Scanned Fabric Transfer Indicator */}
+      {isStudioPlateActive && studioPlateOverride ? (
         <div
-          className={`pointer-events-none absolute top-4 right-4 z-10 flex items-center gap-2.5 px-3 py-2 rounded-lg border ${
+          className={`absolute top-4 right-4 z-10 flex items-center gap-2.5 px-3 py-2 rounded-lg border ${
             isDarkStage
-              ? 'bg-[#17181E]/92 border-white/14 text-[#F4F4F2]'
-              : 'bg-[#FAF9F6]/94 border-[#DDDAD2] text-[#161618]'
+              ? 'bg-[#17181E]/94 border-[#C7A76C]/40 text-[#F4F4F2]'
+              : 'bg-[#FAF9F6]/96 border-[#C7A76C]/55 text-[#161618]'
           }`}
         >
-          <div className="flex items-center -space-x-1.5 shrink-0">
-            {resolvedLook.tintGarmentName && (
-              <span
-                className="w-4 h-4 rounded-full border border-black/25 shadow-xs"
-                style={{ backgroundColor: resolvedLook.tintColor ?? '#5B252C' }}
-              />
-            )}
-            {resolvedLook.secondaryGarmentName && (
-              <span
-                className="w-4 h-4 rounded-full border border-black/25 shadow-xs"
-                style={{ backgroundColor: resolvedLook.secondaryTintColor ?? '#C6BDAE' }}
-              />
-            )}
-          </div>
+          <Sparkles className="w-3.5 h-3.5 text-[#8E6F3E] shrink-0" />
           <div className="text-left">
-            <p className="text-[11px] font-medium">
-              {resolvedLook.tintGarmentName && resolvedLook.secondaryGarmentName
-                ? '双区实时织物贴合'
-                : '实时织物贴合'}
+            <p className="text-[11px] font-medium">L2 影棚成片实镜态</p>
+            <p className="text-[10px] opacity-70">{studioPlateOverride.gradeLabel} · 支持调光/放大镜</p>
+          </div>
+          {onClearStudioPlate && (
+            <button
+              type="button"
+              onClick={onClearStudioPlate}
+              className={`ml-1 px-2 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                isDarkStage
+                  ? 'bg-white/14 text-white hover:bg-white/22'
+                  : 'bg-[#18181B] text-[#F4F4F2] hover:bg-[#2F2E2C]'
+              }`}
+            >
+              返回多视角
+            </button>
+          )}
+        </div>
+      ) : (
+        wornList.length > 0 &&
+        (resolvedLook.lowerAsset ||
+          resolvedLook.shoesAsset ||
+          resolvedLook.tintGarmentName ||
+          resolvedLook.secondaryGarmentName) && (
+          <div
+            className={`pointer-events-none absolute top-4 right-4 z-10 flex items-center gap-2.5 px-3 py-2 rounded-lg border ${
+              isDarkStage
+                ? 'bg-[#17181E]/92 border-white/14 text-[#F4F4F2]'
+                : 'bg-[#FAF9F6]/94 border-[#DDDAD2] text-[#161618]'
+            }`}
+          >
+            <div className="flex items-center -space-x-1.5 shrink-0">
+              {(resolvedLook.lowerAsset || resolvedLook.shoesAsset) && !resolvedLook.tintGarmentName && (
+                <>
+                  <span
+                    className="w-4 h-4 rounded-full border border-black/25 shadow-xs"
+                    style={{
+                      backgroundColor:
+                        wornList.find(
+                          (g) =>
+                            g.category === 'outerwear' ||
+                            g.category === 'top' ||
+                            g.category === 'dress',
+                        )?.primaryColor ?? '#3A3A3D',
+                    }}
+                  />
+                  <span
+                    className="w-4 h-4 rounded-full border border-black/25 shadow-xs"
+                    style={{
+                      backgroundColor:
+                        (resolvedLook.lowerAsset
+                          ? wornList.find((g) => g.category === 'bottom' || g.category === 'dress')
+                          : wornList.find((g) => g.category === 'shoes')
+                        )?.primaryColor ?? '#8F9C8E',
+                    }}
+                  />
+                </>
+              )}
+              {resolvedLook.tintGarmentName && (
+                <span
+                  className="w-4 h-4 rounded-full border border-black/25 shadow-xs"
+                  style={{ backgroundColor: resolvedLook.tintColor ?? '#5B252C' }}
+                />
+              )}
+              {resolvedLook.secondaryGarmentName && (
+                <span
+                  className="w-4 h-4 rounded-full border border-black/25 shadow-xs"
+                  style={{ backgroundColor: resolvedLook.secondaryTintColor ?? '#C6BDAE' }}
+                />
+              )}
+            </div>
+            <div className="text-left">
+              <p className="text-[11px] font-medium">
+                {resolvedLook.lowerAsset && resolvedLook.shoesAsset
+                  ? '三层独立实拍拼合'
+                  : resolvedLook.lowerAsset
+                    ? '上下装独立实拍拼合'
+                    : resolvedLook.shoesAsset
+                      ? '鞋履独立实拍拼合'
+                      : resolvedLook.tintGarmentName && resolvedLook.secondaryGarmentName
+                        ? '双区实时织物贴合'
+                        : '实时织物贴合'}
+              </p>
+              <p className="text-[11px] opacity-75 max-w-[196px] truncate">
+                {resolvedLook.lowerAsset
+                  ? [
+                      wornList.find((g) => g.category === 'outerwear')?.name ??
+                        wornList.find((g) => g.category === 'top')?.name,
+                      wornList.find((g) => g.category === 'bottom' || g.category === 'dress')?.name,
+                    ]
+                      .filter(Boolean)
+                      .join(' × ')
+                  : resolvedLook.shoesAsset
+                    ? wornList.find((g) => g.category === 'shoes')?.name ?? '独立鞋履实拍'
+                    : [resolvedLook.tintGarmentName, resolvedLook.secondaryGarmentName]
+                        .filter(Boolean)
+                        .join(' + ')}
+              </p>
+            </div>
+          </div>
+        )
+      )}
+
+      {/* Clean Empty-Outfit State Overlay when user clears all garments */}
+      {wornList.length === 0 && (
+        <div
+          data-testid="empty-outfit-overlay"
+          className={`absolute inset-0 z-15 flex items-center justify-center p-6 pointer-events-none ${
+            isDarkStage ? 'bg-[#141519]/68' : 'bg-[#EAE7E0]/72'
+          }`}
+        >
+          <div
+            className={`pointer-events-auto max-w-xs w-full rounded-xl border p-5 text-center space-y-3 shadow-sm ${
+              isDarkStage
+                ? 'bg-[#191A21]/96 border-white/15 text-[#F4F4F2]'
+                : 'bg-[#FAF9F6]/98 border-[#D8D4CA] text-[#161618]'
+            }`}
+          >
+            <p className="text-sm font-semibold">素坯试衣镜已清空</p>
+            <p className="text-xs opacity-70 leading-relaxed">
+              当前未穿戴单品。点击右侧衣橱任意单品重新搭配，或一键恢复默认穿搭方案。
             </p>
-            <p className="text-[11px] opacity-75 max-w-[190px] truncate">
-              {[resolvedLook.tintGarmentName, resolvedLook.secondaryGarmentName]
-                .filter(Boolean)
-                .join(' + ')}
-            </p>
+            {onRestoreDefaultOutfit && (
+              <button
+                type="button"
+                onClick={onRestoreDefaultOutfit}
+                className={`inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                  isDarkStage
+                    ? 'bg-[#F4F4F2] text-[#161618] hover:bg-white'
+                    : 'bg-[#18181B] text-[#F4F4F2] hover:bg-[#2F2E2C]'
+                }`}
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>一键恢复默认穿搭</span>
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -2528,27 +4326,29 @@ export const SpatialMirrorStage = forwardRef<
             </span>
           </div>
 
-          {/* Horizontal shoulder / waist / hip tailoring calibration ticks on margins */}
+          {/* Horizontal pose-keypoint anchored shoulder / chest / waist / hip / sleeve calibration ticks */}
           {(
             [
-              { label: '肩宽', value: profile.shoulderCm, top: '27%' },
-              { label: '腰围', value: profile.waistCm, top: '42%' },
-              { label: '臀围', value: profile.hipCm, top: '52%' },
+              { label: '肩宽', value: profile.shoulderCm, top: '24%' },
+              { label: '胸围', value: profile.chestCm, top: '33%' },
+              { label: '腰围', value: profile.waistCm, top: '43%' },
+              { label: '臀围', value: profile.hipCm, top: '53%' },
+              { label: '袖长', value: profile.sleeveCm, top: '62%' },
             ] as const
           ).map((metric) => (
             <div
               key={metric.label}
               style={{ top: metric.top }}
-              className="absolute left-[18%] right-[16%] flex items-center"
+              className="absolute left-[18%] right-[14%] flex items-center"
             >
               <span
-                className={`w-10 border-t border-dashed ${
+                className={`w-9 border-t border-dashed ${
                   isDarkStage ? 'border-[#E5C996]/50' : 'border-[#8D7448]/45'
                 }`}
               />
               <span className="flex-1" />
               <span
-                className={`w-12 border-t border-dashed ${
+                className={`w-10 border-t border-dashed ${
                   isDarkStage ? 'border-[#E5C996]/50' : 'border-[#8D7448]/45'
                 }`}
               />
@@ -2585,64 +4385,320 @@ export const SpatialMirrorStage = forwardRef<
         </div>
       )}
 
-      {/* Subtle Editorial Garment Callout Pins on Left/Right Gallery Margins (yields to ruler, zoom, or pan) */}
-      {showCallouts && !showRuler && !rulerFlash && !splitMode && hudView.zoom <= 1.12 && Math.abs(hudView.panX) < 0.08 && (
-        <div className="hidden xl:block pointer-events-none absolute inset-0 z-10">
-          {calloutAnchors.map(({ garment, topPct, side }) => (
-            <div
-              key={garment.id}
-              style={{ top: topPct }}
-              className={`absolute flex items-center gap-2 ${
-                side === 'left' ? 'left-5' : 'right-5 flex-row-reverse text-right'
-              }`}
-            >
+      {/* P1-1: Interactive Editorial Garment Callout Pins on Left/Right Margins (Click to Swap or Remove In-Place) */}
+      {showCallouts && !showRuler && !rulerFlash && !splitMode && !loupeEnabled && hudView.zoom <= 1.12 && Math.abs(hudView.panX) < 0.08 && (
+        <div className="hidden xl:block pointer-events-none absolute inset-0 z-15">
+          {calloutAnchors.map(({ garment, topPct, side }) => {
+            const isSelected = activeCalloutCat === garment.category;
+            return (
               <div
-                className={`px-3 py-1.5 rounded-md border ${
-                  isDarkStage
-                    ? 'bg-[#17181E]/90 border-white/12 text-[#F4F4F2]'
-                    : 'bg-[#FAF9F6]/92 border-[#DFDCD4] text-[#161618]'
+                key={garment.id}
+                style={{ top: topPct }}
+                className={`absolute flex items-center gap-2 pointer-events-auto ${
+                  side === 'left' ? 'left-5' : 'right-5 flex-row-reverse text-right'
                 }`}
               >
-                <p className="text-[11px] font-medium max-w-[144px] truncate">
-                  {garment.name}
-                </p>
-                <p className="text-[10px] opacity-65">
-                  {CATEGORY_LABELS[garment.category]} · {FABRIC_LABELS[garment.fabric]}
-                </p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setActiveCalloutCat((prev) =>
+                      prev === garment.category ? null : garment.category,
+                    )
+                  }
+                  aria-expanded={isSelected}
+                  aria-label={`更换或脱下${garment.name}`}
+                  className={`group px-3 py-1.5 rounded-md border text-left transition-colors cursor-pointer ${
+                    side === 'right' ? 'text-right' : 'text-left'
+                  } ${
+                    isSelected
+                      ? isDarkStage
+                        ? 'bg-[#252730] border-[#C7A76C] text-[#F4F4F2]'
+                        : 'bg-white border-[#18181B] text-[#161618] shadow-sm'
+                      : isDarkStage
+                        ? 'bg-[#17181E]/92 border-white/14 text-[#F4F4F2] hover:border-[#C7A76C]/70'
+                        : 'bg-[#FAF9F6]/94 border-[#DFDCD4] text-[#161618] hover:border-[#18181B]/60'
+                  }`}
+                >
+                  <div
+                    className={`flex items-center gap-1.5 ${
+                      side === 'right' ? 'flex-row-reverse' : ''
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="w-2.5 h-2.5 rounded-full border border-black/20 shrink-0"
+                      style={{ backgroundColor: garment.primaryColor }}
+                    />
+                    <p className="text-[11px] font-medium max-w-[144px] truncate">
+                      {garment.name}
+                    </p>
+                  </div>
+                  <p className="text-[10px] opacity-65 mt-0.5">
+                    {CATEGORY_LABELS[garment.category]} · {FABRIC_LABELS[garment.fabric]}
+                    {onToggleGarment && (
+                      <span className="ml-1.5 text-[#8E6F3E] font-medium opacity-90 group-hover:underline">
+                        换件
+                      </span>
+                    )}
+                  </p>
+                </button>
+                <span
+                  aria-hidden="true"
+                  className={`w-7 h-px ${
+                    isSelected
+                      ? 'bg-[#A68B5B]'
+                      : isDarkStage
+                        ? 'bg-white/25'
+                        : 'bg-[#18181B]/25'
+                  }`}
+                />
               </div>
-              <span
-                aria-hidden="true"
-                className={`w-8 h-px ${isDarkStage ? 'bg-white/25' : 'bg-[#18181B]/25'}`}
-              />
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
-      {/* Interactive Split-Mirror Drag Handle */}
-      {splitMode && (
-        <div
-          style={{ left: `${splitX * 100}%` }}
-          className="absolute top-0 bottom-0 z-20 -translate-x-1/2 flex items-center pointer-events-auto"
-        >
-          <input
-            type="range"
-            min={15}
-            max={85}
-            value={Math.round(splitX * 100)}
-            onChange={(e) => setSplitX(Number(e.target.value) / 100)}
-            aria-label="拖动对比前后穿搭"
-            className="sr-only"
-          />
-          <button
-            type="button"
-            onClick={() => setSplitX((prev) => (prev > 0.5 ? 0.35 : 0.65))}
-            aria-label="左右拖动对比上一套与当前穿搭"
-            className="px-2.5 py-1.5 rounded-full bg-[#18181B] text-[#F4F4F2] text-[11px] font-medium border border-white/30 shadow-md cursor-ew-resize whitespace-nowrap"
-          >
-            上一套 ⇄ 当前
-          </button>
+      {/* Compact Worn-Garment Quick Swap Strip for Mobile & Tablet (< xl) */}
+      {showCallouts && !splitMode && !loupeEnabled && onToggleGarment && wornList.length > 0 && (
+        <div className="xl:hidden absolute top-[72px] left-4 right-4 z-15 flex items-center gap-1.5 overflow-x-auto atelier-scroll pointer-events-auto pb-1">
+          {wornList.map((garment) => {
+            const isSelected = activeCalloutCat === garment.category;
+            return (
+              <button
+                key={garment.id}
+                type="button"
+                onClick={() =>
+                  setActiveCalloutCat((prev) =>
+                    prev === garment.category ? null : garment.category,
+                  )
+                }
+                aria-expanded={isSelected}
+                className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-[11px] font-medium transition-colors cursor-pointer ${
+                  isSelected
+                    ? 'bg-[#18181B] border-[#18181B] text-[#F4F4F2]'
+                    : isDarkStage
+                      ? 'bg-[#17181E]/92 border-white/14 text-[#E6E5E0]'
+                      : 'bg-[#FAF9F6]/94 border-[#DDDAD2] text-[#2A2926]'
+                }`}
+              >
+                <span
+                  className="w-2.5 h-2.5 rounded-full border border-black/20 shrink-0"
+                  style={{ backgroundColor: garment.primaryColor }}
+                />
+                <span className="max-w-[92px] truncate">{CATEGORY_LABELS[garment.category]}</span>
+              </button>
+            );
+          })}
         </div>
+      )}
+
+      {/* P1-1: Anchored Inline Swap / Remove Popover */}
+      {activeCalloutGarment && onToggleGarment && !splitMode && (
+        <div
+          data-callout-popover="true"
+          role="dialog"
+          aria-label={`更换${CATEGORY_LABELS[activeCalloutGarment.category]}`}
+          className={`absolute left-1/2 -translate-x-1/2 top-24 xl:top-20 z-30 w-[min(320px,calc(100%-2rem))] rounded-xl border shadow-xl p-3.5 ${
+            isDarkStage
+              ? 'bg-[#191A21] border-white/16 text-[#F4F4F2]'
+              : 'bg-[#FAF9F6] border-[#D8D4CA] text-[#161618]'
+          }`}
+        >
+          <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-current/10">
+            <div className="min-w-0">
+              <p className="text-[10px] uppercase tracking-wider opacity-60">
+                原地换件 · {CATEGORY_LABELS[activeCalloutGarment.category]}
+              </p>
+              <p className="text-xs font-semibold truncate mt-0.5">
+                {activeCalloutGarment.name}
+              </p>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  onToggleGarment(activeCalloutGarment);
+                  setActiveCalloutCat(null);
+                }}
+                className={`px-2 py-1 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
+                  isDarkStage
+                    ? 'border-white/20 text-[#E5C996] hover:bg-white/10'
+                    : 'border-[#D4CFC4] text-[#7A352E] hover:bg-[#F6E9E7]'
+                }`}
+              >
+                脱下
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveCalloutCat(null)}
+                aria-label="关闭换件浮层"
+                className="p-1 rounded opacity-70 hover:opacity-100 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-2.5 max-h-56 overflow-y-auto atelier-scroll space-y-1.5">
+            {activeCalloutAlternatives.length === 0 ? (
+              <p className="text-[11px] opacity-70 py-2">
+                当前衣橱暂无其他同品类在柜单品，可先脱下或录入新衣。
+              </p>
+            ) : (
+              activeCalloutAlternatives.map((alt) => (
+                <button
+                  key={alt.id}
+                  type="button"
+                  onClick={() => {
+                    onToggleGarment(alt);
+                    setActiveCalloutCat(null);
+                  }}
+                  className={`w-full flex items-center gap-2.5 p-1.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                    isDarkStage
+                      ? 'border-white/10 hover:border-[#C7A76C] hover:bg-white/6'
+                      : 'border-[#E6E3DB] bg-white hover:border-[#18181B]'
+                  }`}
+                >
+                  <GarmentVisual
+                    garment={alt}
+                    className="w-9 h-11 rounded shrink-0 border border-black/10"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-medium truncate">{alt.name}</p>
+                    <p className="text-[10px] opacity-65 mt-0.5 truncate">
+                      {FABRIC_LABELS[alt.fabric]} · {alt.season}
+                      {alt.status === 'laundry' ? ' · 待洗' : ''}
+                    </p>
+                  </div>
+                  <RefreshCw className="w-3.5 h-3.5 opacity-55 shrink-0 mr-1" />
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* P1-2: Proactive A/B Split Comparison HUD + Drag Handle */}
+      {splitMode && (
+        <>
+          {/* Flanking A / B Identity Cards below top controls */}
+          <div className="pointer-events-none absolute top-[72px] left-4 right-4 z-20 flex items-start justify-between gap-3">
+            <div
+              className={`pointer-events-auto flex items-center gap-2 px-3 py-2 rounded-lg border max-w-[46%] ${
+                isDarkStage
+                  ? 'bg-[#17181E]/94 border-white/16 text-[#F4F4F2]'
+                  : 'bg-[#FAF9F6]/95 border-[#D8D4CA] text-[#161618]'
+              }`}
+            >
+              <span className="px-1.5 py-0.5 rounded bg-[#8A6D3B] text-[#FAF9F6] text-[10px] font-semibold shrink-0">
+                A 基准
+              </span>
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium truncate">
+                  {baselineA?.label ?? currentLookLabel}
+                </p>
+                <div className="flex items-center gap-1 mt-0.5">
+                  {(baselineA?.paletteHexes ?? currentPaletteHexes).map((hex) => (
+                    <span
+                      key={hex}
+                      className="w-2.5 h-2.5 rounded-full border border-black/20"
+                      style={{ backgroundColor: hex }}
+                    />
+                  ))}
+                  <span className="text-[10px] opacity-65 ml-1">
+                    {baselinePinned ? '已锁定' : '自动记录'}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (baselinePinned) {
+                    setBaselinePinned(false);
+                    baselinePinnedRef.current = false;
+                  } else {
+                    handlePinCurrentAsBaselineA();
+                  }
+                }}
+                title={baselinePinned ? '解锁基准 A（切装时自动更新）' : '锁定当前造型为基准 A'}
+                className={`ml-1 inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-medium border transition-colors whitespace-nowrap cursor-pointer shrink-0 ${
+                  baselinePinned
+                    ? 'bg-[#8A6D3B] border-[#8A6D3B] text-white'
+                    : isDarkStage
+                      ? 'border-white/20 text-[#E4E3DE] hover:bg-white/10'
+                      : 'border-[#CFCAC0] text-[#3F3E3B] hover:bg-black/5'
+                }`}
+              >
+                {baselinePinned ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                <span>{baselinePinned ? '已锁 A' : '锁定 A'}</span>
+              </button>
+            </div>
+
+            <div
+              className={`pointer-events-auto flex items-center gap-2 px-3 py-2 rounded-lg border max-w-[44%] ${
+                isDarkStage
+                  ? 'bg-[#17181E]/94 border-white/16 text-[#F4F4F2]'
+                  : 'bg-[#FAF9F6]/95 border-[#D8D4CA] text-[#161618]'
+              }`}
+            >
+              <div className="min-w-0 text-right">
+                <p className="text-[11px] font-medium truncate">{currentLookLabel}</p>
+                <div className="flex items-center justify-end gap-1 mt-0.5">
+                  {currentPaletteHexes.map((hex) => (
+                    <span
+                      key={hex}
+                      className="w-2.5 h-2.5 rounded-full border border-black/20"
+                      style={{ backgroundColor: hex }}
+                    />
+                  ))}
+                </div>
+              </div>
+              <span className="px-1.5 py-0.5 rounded bg-[#18181B] text-[#FAF9F6] text-[10px] font-semibold shrink-0">
+                B 当前
+              </span>
+            </div>
+          </div>
+
+          {/* Helpful prompt when A and B are currently identical */}
+          {baselineMatchesCurrent && (
+            <div className="pointer-events-auto absolute top-[134px] left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#18181B]/92 text-[#F4F4F2] text-[11px] border border-white/15 max-w-[92%]">
+              <span className="truncate">
+                已定格当前造型为基准 A — 在右侧切换任意单品即可实时 A/B 分屏对比
+              </span>
+              <button
+                type="button"
+                onClick={handlePinCurrentAsBaselineA}
+                className="px-2 py-0.5 rounded bg-white/14 hover:bg-white/24 text-[10px] font-medium whitespace-nowrap cursor-pointer shrink-0"
+              >
+                重定 A
+              </button>
+            </div>
+          )}
+
+          {/* Vertical Split Drag Handle */}
+          <div
+            style={{ left: `${splitX * 100}%` }}
+            className="absolute top-0 bottom-0 z-20 -translate-x-1/2 flex items-center pointer-events-auto"
+          >
+            <input
+              type="range"
+              min={15}
+              max={85}
+              value={Math.round(splitX * 100)}
+              onChange={(e) => setSplitX(Number(e.target.value) / 100)}
+              aria-label="拖动对比基准 A 与当前 B 穿搭"
+              className="sr-only"
+            />
+            <button
+              type="button"
+              onClick={() => setSplitX((prev) => (prev > 0.5 ? 0.35 : 0.65))}
+              aria-label="左右拖动对比基准 A 与当前 B 穿搭"
+              className="px-2.5 py-1.5 rounded-full bg-[#18181B] text-[#F4F4F2] text-[11px] font-medium border border-white/30 shadow-md cursor-ew-resize whitespace-nowrap"
+            >
+              A 基准 ⇄ B 当前
+            </button>
+          </div>
+        </>
       )}
 
       {/* Optical 2.4x Fabric Macro Loupe Caption (actual 2.4x optical zoom is rendered in WebGL) */}
@@ -2655,7 +4711,7 @@ export const SpatialMirrorStage = forwardRef<
           }}
           className="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-1/2 px-2.5 py-0.5 rounded bg-[#18181B]/92 text-[#F4F4F2] text-[10px] font-mono-num whitespace-nowrap border border-white/15"
         >
-          2.4× 实时织物检视
+          2.4× 织物检视 · 按住拖动镜片
         </div>
       )}
 
@@ -2664,19 +4720,44 @@ export const SpatialMirrorStage = forwardRef<
         {/* Slim Interactive Multi-Angle Turntable Scrubber */}
         {!dockCollapsed && (
           <div
-            className={`mb-1.5 flex items-center gap-2 px-3 py-1 rounded-lg border text-[11px] ${
+            className={`mb-1.5 flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1 rounded-lg border text-[11px] max-w-full overflow-x-auto atelier-scroll ${
               isDarkStage
                 ? 'bg-[#17181E]/95 border-white/14 text-[#E4E3DE]'
                 : 'bg-[#FAF9F6]/95 border-[#DDDAD2] text-[#3F3E3B]'
             }`}
           >
-            {hasMultiAngle ? (
+            {isStudioPlateActive ? (
+              <div className="flex items-center gap-2 whitespace-nowrap">
+                <span className="opacity-80">
+                  L2 影棚成片预览中（支持 4 档调光、2.4× 放大镜与 A/B 对比）
+                </span>
+                {onClearStudioPlate && (
+                  <button
+                    type="button"
+                    onClick={onClearStudioPlate}
+                    className={`px-2 py-0.5 rounded font-medium transition-colors cursor-pointer ${
+                      isDarkStage
+                        ? 'bg-white/16 text-white hover:bg-white/24'
+                        : 'bg-[#18181B] text-white hover:bg-[#2F2E2C]'
+                    }`}
+                  >
+                    切回实时多视角
+                  </button>
+                )}
+              </div>
+            ) : hasMultiAngle ? (
               <>
                 <button
                   type="button"
                   onClick={handleToggleAutoTurn}
                   aria-pressed={autoTurn}
-                  title={autoTurn ? '暂停展厅巡航转身' : '开启展厅自动巡航转身'}
+                  title={
+                    autoTurn
+                      ? '暂停展厅巡航转身'
+                      : is360Loop
+                        ? '开启 360° 连续环绕巡航'
+                        : '开启展厅自动巡航转身'
+                  }
                   className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
                     autoTurn
                       ? 'bg-[#A68B5B] text-white'
@@ -2686,37 +4767,36 @@ export const SpatialMirrorStage = forwardRef<
                   }`}
                 >
                   {autoTurn ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                  <span>巡航</span>
+                  <span>{is360Loop ? '360°' : '巡航'}</span>
                 </button>
                 <span className="opacity-25">|</span>
-                <button
-                  type="button"
-                  onClick={() => handleAnglePreset(-1)}
-                  className={`px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
-                    hudView.yaw <= -0.75
-                      ? isDarkStage
-                        ? 'bg-white/16 text-white font-medium'
-                        : 'bg-[#18181B] text-white font-medium'
-                      : 'opacity-75 hover:opacity-100'
-                  }`}
-                >
-                  左侧 -45°
-                </button>
-                {activeTurntableUrls.length >= 5 && (
-                  <button
-                    type="button"
-                    onClick={() => handleAnglePreset(-0.5)}
-                    className={`hidden sm:inline-block px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
-                      hudView.yaw > -0.75 && hudView.yaw <= -0.25
-                        ? isDarkStage
-                          ? 'bg-white/16 text-white font-medium'
-                          : 'bg-[#18181B] text-white font-medium'
-                        : 'opacity-75 hover:opacity-100'
-                    }`}
-                  >
-                    -22°
-                  </button>
-                )}
+
+                {/* Dynamic Per-Asset True Capture Angle Presets */}
+                {(activeTurntableAngles ?? []).map((spec, idx) => {
+                  const isActive = activeAngleSample.primaryIndex === idx;
+                  const hideIntermediateOnNarrow = !is360Loop && (idx === 1 || idx === 3);
+                  return (
+                    <button
+                      key={`${spec.deg}-${idx}`}
+                      type="button"
+                      onClick={() => handleAnglePreset(spec.yaw)}
+                      aria-pressed={isActive}
+                      title={`${spec.label} (${spec.deg > 0 ? `+${spec.deg}` : spec.deg}°)`}
+                      className={`${
+                        hideIntermediateOnNarrow ? 'hidden sm:inline-block' : 'inline-block'
+                      } px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
+                        isActive
+                          ? isDarkStage
+                            ? 'bg-white/18 text-white font-medium'
+                            : 'bg-[#18181B] text-white font-medium'
+                          : 'opacity-75 hover:opacity-100'
+                      }`}
+                    >
+                      {spec.shortLabel}
+                    </button>
+                  );
+                })}
+
                 <input
                   type="range"
                   min={-100}
@@ -2729,57 +4809,21 @@ export const SpatialMirrorStage = forwardRef<
                         targetViewRef.current.yaw,
                         hasMultiAngle,
                         activeTurntableUrls.length,
+                        is360Loop,
                       ),
                     )
                   }
                   aria-label="拖动旋转人物角度"
-                  className="w-20 sm:w-32 accent-[#A68B5B] h-1 cursor-ew-resize"
+                  className="hidden md:inline-block w-24 accent-[#A68B5B] h-1 cursor-ew-resize"
                 />
-                <button
-                  type="button"
-                  onClick={() => handleAnglePreset(0)}
-                  className={`px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
-                    Math.abs(hudView.yaw) < 0.25
-                      ? isDarkStage
-                        ? 'bg-white/16 text-white font-medium'
-                        : 'bg-[#18181B] text-white font-medium'
-                      : 'opacity-75 hover:opacity-100'
-                  }`}
-                >
-                  正面
-                </button>
-                {activeTurntableUrls.length >= 5 && (
-                  <button
-                    type="button"
-                    onClick={() => handleAnglePreset(0.5)}
-                    className={`px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
-                      hudView.yaw >= 0.25 && hudView.yaw < 0.75
-                        ? isDarkStage
-                          ? 'bg-white/16 text-white font-medium'
-                          : 'bg-[#18181B] text-white font-medium'
-                        : 'opacity-75 hover:opacity-100'
-                    }`}
-                  >
-                    +32°
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => handleAnglePreset(1)}
-                  className={`px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
-                    hudView.yaw >= 0.75
-                      ? isDarkStage
-                        ? 'bg-white/16 text-white font-medium'
-                        : 'bg-[#18181B] text-white font-medium'
-                      : 'opacity-75 hover:opacity-100'
-                  }`}
-                >
-                  {activeTurntableUrls.length >= 5 ? '后侧 +60°' : '右侧 +45°'}
-                </button>
               </>
             ) : (
               <div className="flex items-center gap-2 whitespace-nowrap">
-                <span className="opacity-75">当前为单视角正面实拍（拖动可调光影）</span>
+                <span className="opacity-75">
+                  {resolvedLook.lowerAsset || resolvedLook.shoesAsset
+                    ? '多图层独立拼合实拍（拖动可调光影）'
+                    : '当前为单视角正面实拍（拖动可调光影）'}
+                </span>
                 {onSwitchTo3D && (
                   <button
                     type="button"
@@ -2795,6 +4839,39 @@ export const SpatialMirrorStage = forwardRef<
                 )}
               </div>
             )}
+            <span className="opacity-25">|</span>
+            <button
+              type="button"
+              onClick={() => setHeadLockEnabled((v) => !v)}
+              aria-pressed={headLockEnabled}
+              title={
+                headLockEnabled
+                  ? '已开启「锁头换衣」：正视角切换任意搭配保持同一张脸与发型不变，转身时自动平滑过渡'
+                  : '开启「锁头换衣」以保持切换穿搭时脸型与发型一致'
+              }
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
+                headLockEnabled
+                  ? 'bg-[#8A6D3B] text-white'
+                  : 'opacity-75 hover:opacity-100'
+              }`}
+            >
+              <UserCheck className="w-3 h-3" />
+              <span>锁头</span>
+            </button>
+            <span className="opacity-25">|</span>
+            <button
+              type="button"
+              onClick={handlePinCurrentAsBaselineA}
+              title="将当前造型定格为 A/B 分屏基准 A"
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded transition-colors whitespace-nowrap cursor-pointer ${
+                baselinePinned
+                  ? 'bg-[#8A6D3B] text-white'
+                  : 'opacity-75 hover:opacity-100'
+              }`}
+            >
+              <Lock className="w-3 h-3" />
+              <span>定格A</span>
+            </button>
             <span className="opacity-25">|</span>
             <button
               type="button"
@@ -2815,7 +4892,11 @@ export const SpatialMirrorStage = forwardRef<
             <span className="opacity-25">|</span>
             <button
               type="button"
-              onClick={() => setDockCollapsed(true)}
+              onClick={() => {
+                setDockCollapsed(true);
+                setFilmPanelOpen(false);
+                setScenePanelOpen(false);
+              }}
               aria-expanded={true}
               aria-label="收起试衣镜控制栏"
               className="inline-flex items-center gap-0.5 opacity-75 hover:opacity-100 whitespace-nowrap cursor-pointer"
@@ -2823,6 +4904,248 @@ export const SpatialMirrorStage = forwardRef<
               <ChevronDown className="w-3.5 h-3.5" />
               <span>收起</span>
             </button>
+          </div>
+        )}
+
+        {/* Collapsible Independent Studio Scene Switcher Drawer (Scene stays 100% locked across outfit swaps) */}
+        {!dockCollapsed && scenePanelOpen && (
+          <div
+            data-callout-popover="true"
+            data-testid="scene-switcher-panel"
+            className={`mb-1.5 w-[min(92vw,580px)] px-3.5 py-3 rounded-xl border shadow-lg space-y-2.5 ${
+              isDarkStage
+                ? 'bg-[#17181E]/97 border-white/15 text-[#F4F4F2]'
+                : 'bg-[#FAF9F6]/97 border-[#DDDAD2] text-[#161618]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <ImageIcon className="w-3.5 h-3.5 text-[#A68B5B] shrink-0" />
+                <span className="text-xs font-semibold truncate">
+                  固定试衣场景 · {activeSceneSpec.label}
+                </span>
+                <span className="hidden sm:inline text-[11px] opacity-60 whitespace-nowrap">
+                  换衣背景不变
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setScenePanelOpen(false)}
+                aria-label="收起场景切换面板"
+                className="p-0.5 opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2" role="group" aria-label="选择固定试衣场景">
+              {STUDIO_SCENE_ORDER.map((sid) => {
+                const spec = STUDIO_SCENES[sid];
+                const active = activeSceneId === sid;
+                return (
+                  <button
+                    key={sid}
+                    type="button"
+                    onClick={() => updateStudioScene(sid)}
+                    aria-pressed={active}
+                    title={`${spec.label}：${spec.subtitle}`}
+                    className={`group flex flex-col items-stretch rounded-lg border overflow-hidden text-left transition-colors cursor-pointer ${
+                      active
+                        ? 'border-[#A68B5B] ring-1 ring-[#A68B5B]'
+                        : isDarkStage
+                          ? 'border-white/12 hover:border-white/35'
+                          : 'border-[#E0DDD5] hover:border-[#18181B]/60'
+                    }`}
+                  >
+                    <div
+                      className="relative w-full aspect-[4/3] overflow-hidden"
+                      style={{ background: spec.fallbackGradient }}
+                    >
+                      {spec.imageUrl ? (
+                        <img
+                          src={resolveStudioSceneImageUrl(spec.imageUrl) ?? spec.imageUrl}
+                          alt={spec.label}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-105"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-end justify-center pb-2">
+                          <span className="w-8 h-1.5 rounded-full bg-black/15" />
+                        </div>
+                      )}
+                    </div>
+                    <div
+                      className={`px-1.5 py-1 text-center text-[11px] font-medium truncate ${
+                        active
+                          ? isDarkStage
+                            ? 'bg-[#F4F4F2] text-[#161618]'
+                            : 'bg-[#18181B] text-[#F4F4F2]'
+                          : isDarkStage
+                            ? 'bg-[#1E2028] text-[#D8D7D2]'
+                            : 'bg-white text-[#2E2D2A]'
+                      }`}
+                    >
+                      {spec.shortLabel}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Collapsible Analog Film Look Micro-Tuning Drawer (anchored above dock, zero backdrop-filter over WebGL) */}
+        {!dockCollapsed && filmPanelOpen && (
+          <div
+            data-callout-popover="true"
+            className={`w-[min(92vw,540px)] px-3.5 py-3 rounded-xl border shadow-lg space-y-2.5 ${
+              isDarkStage
+                ? 'bg-[#17181E]/97 border-white/15 text-[#F4F4F2]'
+                : 'bg-[#FAF9F6]/97 border-[#DDDAD2] text-[#161618]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Film className="w-3.5 h-3.5 text-[#A68B5B] shrink-0" />
+                <span className="text-xs font-semibold truncate">
+                  胶片质感微调 · {FILM_PRESETS[activeFilmLook.presetId].label}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {filmActive && (
+                  <button
+                    type="button"
+                    onClick={() => updateFilmLook(DEFAULT_FILM_LOOK)}
+                    className="text-[11px] opacity-75 hover:opacity-100 underline underline-offset-2 cursor-pointer"
+                  >
+                    重置原片
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setFilmPanelOpen(false)}
+                  aria-label="收起胶片微调面板"
+                  className="p-0.5 opacity-70 hover:opacity-100 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* 6 One-Click Film Stock Presets */}
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5" role="group" aria-label="一键胶片色调">
+              {FILM_PRESET_ORDER.map((pid) => {
+                const spec = FILM_PRESETS[pid];
+                const active = activeFilmLook.presetId === pid;
+                return (
+                  <button
+                    key={pid}
+                    type="button"
+                    onClick={() => updateFilmLook(applyFilmPreset(pid))}
+                    aria-pressed={active}
+                    title={spec.subtitle}
+                    className={`flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      active
+                        ? isDarkStage
+                          ? 'bg-[#F4F4F2] text-[#161618] border-[#F4F4F2]'
+                          : 'bg-[#18181B] text-[#F4F4F2] border-[#18181B]'
+                        : isDarkStage
+                          ? 'border-white/12 text-[#CFCED2] hover:border-white/30'
+                          : 'border-[#E0DDD5] bg-white text-[#3F3E3B] hover:border-[#18181B]'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="w-2.5 h-2.5 rounded-full shrink-0 border border-black/15"
+                      style={{
+                        background: `linear-gradient(135deg, ${spec.swatchPrimary} 50%, ${spec.swatchSecondary} 50%)`,
+                      }}
+                    />
+                    <span className="truncate">{spec.shortLabel}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* 4 Precision Darkroom Sliders */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-3 gap-y-2 pt-0.5">
+              <label className="space-y-1 text-[11px]">
+                <div className="flex items-center justify-between">
+                  <span className="opacity-75">胶片颗粒</span>
+                  <span className="font-mono-num">{Math.round(activeFilmLook.grain * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(activeFilmLook.grain * 100)}
+                  onChange={(e) =>
+                    updateFilmLook({ ...activeFilmLook, grain: Number(e.target.value) / 100 })
+                  }
+                  aria-label="调节胶片颗粒强度"
+                  className="w-full accent-[#A68B5B] h-1 cursor-ew-resize"
+                />
+              </label>
+
+              <label className="space-y-1 text-[11px]">
+                <div className="flex items-center justify-between">
+                  <span className="opacity-75">暗部褪色</span>
+                  <span className="font-mono-num">{Math.round(activeFilmLook.fade * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(activeFilmLook.fade * 100)}
+                  onChange={(e) =>
+                    updateFilmLook({ ...activeFilmLook, fade: Number(e.target.value) / 100 })
+                  }
+                  aria-label="调节暗部褪色灰度"
+                  className="w-full accent-[#A68B5B] h-1 cursor-ew-resize"
+                />
+              </label>
+
+              <label className="space-y-1 text-[11px]">
+                <div className="flex items-center justify-between">
+                  <span className="opacity-75">冷暖色温</span>
+                  <span className="font-mono-num">
+                    {activeFilmLook.warmth > 0 ? '+' : ''}
+                    {Math.round(activeFilmLook.warmth * 100)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={-100}
+                  max={100}
+                  value={Math.round(activeFilmLook.warmth * 100)}
+                  onChange={(e) =>
+                    updateFilmLook({ ...activeFilmLook, warmth: Number(e.target.value) / 100 })
+                  }
+                  aria-label="调节复古色温偏移"
+                  className="w-full accent-[#A68B5B] h-1 cursor-ew-resize"
+                />
+              </label>
+
+              <label className="space-y-1 text-[11px]">
+                <div className="flex items-center justify-between">
+                  <span className="opacity-75">柔晕暗角</span>
+                  <span className="font-mono-num">
+                    {Math.round(activeFilmLook.halation * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(activeFilmLook.halation * 100)}
+                  onChange={(e) =>
+                    updateFilmLook({ ...activeFilmLook, halation: Number(e.target.value) / 100 })
+                  }
+                  aria-label="调节高光柔晕与镜头暗角"
+                  className="w-full accent-[#A68B5B] h-1 cursor-ew-resize"
+                />
+              </label>
+            </div>
           </div>
         )}
 
@@ -2932,8 +5255,8 @@ export const SpatialMirrorStage = forwardRef<
               }`}
             />
 
-            {/* 4 Live Relighting Moods */}
-            <div className="flex items-center gap-1.5" role="group" aria-label="实时场景光影">
+            {/* 4 Live Relighting Moods + Analog Film Look Toggle */}
+            <div className="flex items-center gap-1.5" role="group" aria-label="实时场景光影与胶片滤镜">
               {(Object.keys(LIGHTING_META) as LightingMoodId[]).map((moodId) => {
                 const meta = LIGHTING_META[moodId];
                 const active = lightingMood === moodId;
@@ -2954,6 +5277,49 @@ export const SpatialMirrorStage = forwardRef<
                   />
                 );
               })}
+
+              <button
+                type="button"
+                data-testid="scene-switcher-trigger"
+                onClick={() => {
+                  setScenePanelOpen((v) => !v);
+                  setFilmPanelOpen(false);
+                }}
+                aria-expanded={scenePanelOpen}
+                aria-pressed={scenePanelOpen}
+                title={`切换固定试衣场景（当前：${activeSceneSpec.label}，换衣背景固定不变）`}
+                className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  scenePanelOpen
+                    ? 'bg-[#8A6D3B] text-white'
+                    : isDarkStage
+                      ? 'text-[#E4E3DE] hover:text-white hover:bg-white/10'
+                      : 'text-[#3F3E3B] hover:text-[#161618] hover:bg-black/5'
+                }`}
+              >
+                <ImageIcon className="w-3.5 h-3.5" />
+                <span>{activeSceneSpec.shortLabel}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setFilmPanelOpen((v) => !v);
+                  setScenePanelOpen(false);
+                }}
+                aria-expanded={filmPanelOpen}
+                aria-pressed={filmPanelOpen || filmActive}
+                title="胶片颗粒与复古胶片色调微调 (Film Look)"
+                className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  filmPanelOpen || filmActive
+                    ? 'bg-[#8A6D3B] text-white'
+                    : isDarkStage
+                      ? 'text-[#B8B7B2] hover:text-white hover:bg-white/10'
+                      : 'text-[#5A5955] hover:text-[#161618] hover:bg-black/5'
+                }`}
+              >
+                <Film className="w-3.5 h-3.5" />
+                <span>{filmActive ? FILM_PRESETS[activeFilmLook.presetId].shortLabel : '胶片'}</span>
+              </button>
             </div>
 
             <span
@@ -2963,11 +5329,11 @@ export const SpatialMirrorStage = forwardRef<
               }`}
             />
 
-            {/* Inspection Tools: Loupe, Split Compare, Callouts, Snapshot */}
+            {/* Inspection Tools: Loupe, Split Compare, Callouts, L2 Studio, Snapshot */}
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => setLoupeEnabled((v) => !v)}
+                onClick={handleToggleLoupe}
                 aria-pressed={loupeEnabled}
                 className={`inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   loupeEnabled
@@ -2983,7 +5349,7 @@ export const SpatialMirrorStage = forwardRef<
 
               <button
                 type="button"
-                onClick={() => setSplitMode((v) => !v)}
+                onClick={handleToggleSplitMode}
                 aria-pressed={splitMode}
                 className={`inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   splitMode
@@ -2999,10 +5365,13 @@ export const SpatialMirrorStage = forwardRef<
 
               <button
                 type="button"
-                onClick={() => setShowCallouts((v) => !v)}
+                onClick={() => {
+                  setShowCallouts((v) => !v);
+                  setActiveCalloutCat(null);
+                }}
                 aria-pressed={showCallouts}
                 aria-label={showCallouts ? '隐藏单品标注' : '显示单品标注'}
-                className={`hidden xl:inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   showCallouts
                     ? isDarkStage
                       ? 'bg-white/16 text-white'
@@ -3013,8 +5382,26 @@ export const SpatialMirrorStage = forwardRef<
                 }`}
               >
                 {showCallouts ? <Eye className="w-3.5 h-3.5" /> : <Scan className="w-3.5 h-3.5" />}
-                <span>标注</span>
+                <span className="hidden sm:inline">换件</span>
               </button>
+
+              {onOpenL2Compare && (
+                <button
+                  type="button"
+                  onClick={onOpenL2Compare}
+                  title="打开 L2 影棚精修成片与 Gemini 视觉剪裁精评"
+                  className={`inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isStudioPlateActive
+                      ? 'bg-[#8A6D3B] text-white'
+                      : isDarkStage
+                        ? 'text-[#E5C996] hover:bg-white/10'
+                        : 'text-[#7A6136] hover:bg-[#EFEAE0]'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>L2 成片</span>
+                </button>
+              )}
 
               <button
                 type="button"
