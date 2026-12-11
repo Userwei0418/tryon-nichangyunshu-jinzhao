@@ -490,11 +490,43 @@ const FRAGMENT_SHADER = `
     return vec2(clamp(xNew, 0.002, 0.998), vFinal);
   }
 
-  // All 78 studio cutouts are pre-cleaned of travertine plinth remnants at asset level;
-  // only trim negligible sub-3% alpha dust near the bottom margin without touching shoe pixels.
+  // Clean leftover floor-plinth fragments & matte specks strictly inside the shoe/floor gap
+  // (preserves white sneakers when uShoesAreLight > 0.5 and always preserves bare skin ankles)
   vec4 cleanShoePlinthResidual(vec4 s, vec2 uv) {
-    if (uv.y > 0.14 || s.a >= 0.035) return s;
-    return vec4(s.rgb, 0.0);
+    if (uv.y > 0.168) return s;
+    if (s.a < 0.035) return vec4(s.rgb, 0.0);
+    if (uShoesAreLight > 0.5) return s;
+
+    float lum = luma(s.rgb);
+    float maxC = max(s.r, max(s.g, s.b));
+    float minC = min(s.r, min(s.g, s.b));
+    float sat = maxC - minC;
+
+    // Warm peach skin ankles have clear R > G > B separation — never erase skin
+    float isSkin =
+      smoothstep(0.055, 0.11, s.r - s.g) *
+      smoothstep(0.11, 0.21, s.r - s.b) *
+      smoothstep(0.42, 0.65, s.r);
+    if (isSkin > 0.35) return s;
+
+    // 1. Opaque bright neutral/beige studio plinth chunks trapped between left & right boots
+    float inCenterGap = 1.0 - smoothstep(0.048, 0.088, abs(uv.x - 0.5));
+    float lowFloorBand = 1.0 - smoothstep(0.146, 0.164, uv.y);
+    float isBeigeFloor =
+      smoothstep(0.54, 0.66, lum) *
+      (1.0 - smoothstep(0.09, 0.16, sat)) *
+      lowFloorBand *
+      inCenterGap;
+
+    // 2. Hard bright white/alabaster cutout specks directly on dark shoe vamps/soles
+    float veryLowBand = 1.0 - smoothstep(0.132, 0.148, uv.y);
+    float isWhiteSpeck =
+      smoothstep(0.76, 0.86, lum) *
+      (1.0 - smoothstep(0.05, 0.11, sat)) *
+      veryLowBand;
+
+    float erase = clamp(max(isBeigeFloor, isWhiteSpeck), 0.0, 1.0);
+    return vec4(s.rgb, s.a * (1.0 - erase));
   }
 
   // Helper returning premultiplied-safe RGBA from native cutout OR fallback matte texture
@@ -776,8 +808,8 @@ const FRAGMENT_SHADER = `
   ) {
     if (hasShoes < 0.5) return bodySample;
     float shoeSeamY = shoesAlign.z;
-    // Crisp transition strictly above the entire shoe vamp/laces so zero half-shoe ghosting appears
-    float useShoes = 1.0 - smoothstep(shoeSeamY - 0.006, shoeSeamY + 0.006, uv.y);
+    // Smooth feather above the shoe vamp/laces so ankles & trouser cuffs transition cleanly
+    float useShoes = 1.0 - smoothstep(shoeSeamY - 0.009, shoeSeamY + 0.009, uv.y);
     if (useShoes <= 0.002) return bodySample;
 
     vec2 shoeUv = vec2(
@@ -1158,9 +1190,10 @@ const FRAGMENT_SHADER = `
       zoneY = smoothstep(uOuterBottomY - 0.012, uOuterBottomY + 0.016, p.y) * smoothstep(0.76, 0.69, p.y);
       return clamp(zoneY * bodyX * faceY * fgAlpha * notSkin * chromaMatch, 0.0, 1.0);
     } else if (zone < 2.5) {
-      zoneY = smoothstep(0.49, 0.545, p.y) * smoothstep(0.76, 0.70, p.y);
-      float coreX = 1.0 - smoothstep(0.11, 0.19, dx);
-      return clamp(zoneY * coreX * faceY * fgAlpha * notSkin * chromaMatch, 0.0, 1.0);
+      zoneY = smoothstep(0.50, 0.555, p.y) * smoothstep(0.758, 0.705, p.y);
+      float coreX = 1.0 - smoothstep(0.068, 0.125, dx);
+      float hairGuard = 1.0 - (1.0 - smoothstep(0.14, 0.26, luma(rgb))) * smoothstep(0.69, 0.74, p.y) * smoothstep(0.025, 0.055, dx);
+      return clamp(zoneY * coreX * faceY * fgAlpha * notSkin * hairGuard * chromaMatch, 0.0, 1.0);
     } else if (zone < 3.5) {
       // Bottom (trousers / skirt):
       // Strictly below the outerwear hem (belowHem), 100% of non-skin foreground pixels ARE the trousers/skirt!
@@ -1254,28 +1287,31 @@ const FRAGMENT_SHADER = `
     float gy = luma(sU.rgb) - luma(sD.rgb);
     float gradMag = length(vec2(gx, gy));
 
-    // Subtle Leica micro-clarity unsharp polish strictly inside garment interior
+    // Subtle Leica micro-clarity unsharp polish strictly inside garment interior (no crunchy edge halos)
     vec3 blur4 = (sL.rgb + sR.rgb + sD.rgb + sU.rgb) * 0.25;
-    col = clamp(col + (col - blur4) * 0.22 * fgCore, 0.0, 1.0);
+    col = clamp(col + (col - blur4) * 0.11 * fgCore, 0.0, 1.0);
 
     float garmentMask = computeGarmentOnlyMask(p, col, fgCore);
 
-    float detailGain = clamp((uZoom - 0.85) * 0.56 + (uLoupe.z > 0.5 ? 0.58 : 0.24), 0.18, 1.0);
-    float weaveSignal = 0.0;
-    if (uFabricType < 0.5) {
-      weaveSignal = sin((p.x * 520.0 + p.y * 520.0)) * 0.55 + sin((p.x * 260.0 - p.y * 260.0)) * 0.25;
-    } else if (uFabricType < 1.5) {
-      weaveSignal = sin(p.x * 420.0) * 0.75 + sin(p.y * 620.0) * 0.2;
-    } else if (uFabricType < 2.5) {
-      weaveSignal = sin((p.x * 480.0 - p.y * 480.0)) * 0.8;
-    } else if (uFabricType < 3.5) {
-      weaveSignal = sin(p.y * 740.0) * 0.38 + sin((p.x * 360.0 + p.y * 360.0)) * 0.22;
-    } else if (uFabricType < 4.5) {
-      weaveSignal = sin(p.x * 560.0) * sin(p.y * 560.0) * 0.65;
-    } else {
-      weaveSignal = sin(p.x * 390.0 + sin(p.y * 310.0) * 1.4) * 0.55;
+    // Subtle fabric weave micro-texture ONLY when zoomed in or inside the 2.4x optical macro loupe
+    float zoomInspect = clamp((uZoom - 1.22) * 1.15 + (uLoupe.z > 0.5 ? 0.65 : 0.0), 0.0, 1.0);
+    if (zoomInspect > 0.02) {
+      float weaveSignal = 0.0;
+      if (uFabricType < 0.5) {
+        weaveSignal = sin((p.x * 520.0 + p.y * 520.0)) * 0.55 + sin((p.x * 260.0 - p.y * 260.0)) * 0.25;
+      } else if (uFabricType < 1.5) {
+        weaveSignal = sin(p.x * 420.0) * 0.75 + sin(p.y * 620.0) * 0.2;
+      } else if (uFabricType < 2.5) {
+        weaveSignal = sin((p.x * 480.0 - p.y * 480.0)) * 0.8;
+      } else if (uFabricType < 3.5) {
+        weaveSignal = sin(p.y * 740.0) * 0.38 + sin((p.x * 360.0 + p.y * 360.0)) * 0.22;
+      } else if (uFabricType < 4.5) {
+        weaveSignal = sin(p.x * 560.0) * sin(p.y * 560.0) * 0.65;
+      } else {
+        weaveSignal = sin(p.x * 390.0 + sin(p.y * 310.0) * 1.4) * 0.55;
+      }
+      col = clamp(col * (1.0 + weaveSignal * 0.008 * garmentMask * zoomInspect), 0.0, 1.0);
     }
-    col = clamp(col * (1.0 + weaveSignal * 0.019 * garmentMask * detailGain), 0.0, 1.0);
 
     float lightYawOrbit = uHasAngles < 0.5 ? uYaw * 0.55 : uLocalYaw * 0.20;
     vec3 bodyNormal = normalize(vec3((p.x - 0.5) * 1.85 + lightYawOrbit, (p.y - 0.55) * 0.45, 1.0));
@@ -1543,35 +1579,30 @@ const FRAGMENT_SHADER = `
     vec3 colCurr = currSubj.rgb;
     float alphaCurr = currSubj.a;
 
-    // 3. Luminance-preserving blotch-free fabric color transfer (strictly for custom-scanned / rare fallback pieces)
+    // 3. Luminance-normalized blotch-free studio fabric dye (never stamps tiled flat-lay product photos!)
     vec3 origCurr = colCurr;
     if (uTintZone > 0.5 && alphaCurr > 0.05) {
       float zMask = garmentZoneMaskFor(fgUv, origCurr, uTintZone, uSourceColor, alphaCurr);
       if (zMask > 0.01) {
         float lum = luma(origCurr);
-        float srcLum = max(0.09, luma(uSourceColor));
-        float relShade = pow(clamp(lum / srcLum, 0.18, 2.25), 0.70);
-        float hiLift = max(0.0, lum - srcLum) * 0.07;
-
-        vec3 targetFabric = uTintColor;
-        if (uHasSwatch > 0.5) {
-          vec2 tileUv = fract(fgUv * vec2(7.0, 9.0));
-          vec3 swatchSample = texture2D(uSwatchTex, tileUv).rgb;
-          targetFabric = mix(uTintColor, swatchSample, 0.72);
-        }
-        vec3 draped = clamp(targetFabric * relShade + vec3(hiLift), 0.0, 1.0);
-        colCurr = mix(colCurr, draped, zMask * 0.94);
+        float srcLum = max(0.12, luma(uSourceColor));
+        float normLum = clamp((lum - srcLum) / max(0.16, srcLum * 0.85), -0.62, 0.72);
+        float foldGain = 1.0 + normLum * 0.38;
+        float hiLift = max(0.0, normLum - 0.18) * 0.055;
+        vec3 draped = clamp(uTintColor * foldGain + vec3(hiLift), 0.0, 1.0);
+        colCurr = mix(colCurr, draped, zMask * 0.95);
       }
     }
     if (uTintZone2 > 0.5 && alphaCurr > 0.05) {
       float zMask2 = garmentZoneMaskFor(fgUv, origCurr, uTintZone2, uSourceColor2, alphaCurr);
       if (zMask2 > 0.01) {
         float lum = luma(origCurr);
-        float srcLum = max(0.09, luma(uSourceColor2));
-        float relShade = pow(clamp(lum / srcLum, 0.18, 2.25), 0.70);
-        float hiLift = max(0.0, lum - srcLum) * 0.07;
-        vec3 draped2 = clamp(uTintColor2 * relShade + vec3(hiLift), 0.0, 1.0);
-        colCurr = mix(colCurr, draped2, zMask2 * 0.92);
+        float srcLum = max(0.12, luma(uSourceColor2));
+        float normLum = clamp((lum - srcLum) / max(0.16, srcLum * 0.85), -0.62, 0.72);
+        float foldGain = 1.0 + normLum * 0.38;
+        float hiLift = max(0.0, normLum - 0.18) * 0.055;
+        vec3 draped2 = clamp(uTintColor2 * foldGain + vec3(hiLift), 0.0, 1.0);
+        colCurr = mix(colCurr, draped2, zMask2 * 0.93);
       }
     }
 

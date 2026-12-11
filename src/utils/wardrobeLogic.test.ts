@@ -227,8 +227,8 @@ test('resolveMirrorLook matches exact editorial studio looks and activates tint 
   assert.equal(qipaoLook.tintZone, 'none');
 
   // Dual mix-and-match: espresso leather jacket + champagne silk blouse + denim
-  // Resolves to jacket-trousers (exact jacket) + blouse-skirt (exact champagne silk bow blouse!) +
-  // ivory-denim (exact raw indigo denim lower layer!), all 3 layers real studio photography.
+  // Resolves to jacket-trousers (exact jacket) + ivory-denim (exact raw indigo denim lower layer!)
+  // while keeping jacket lapels 100% intact (zero jagged chest V-cutouts) with clean inner top tone.
   const dualMix = resolveMirrorLook(
     {
       outerwearId: 'slate-cropped-jacket',
@@ -240,9 +240,10 @@ test('resolveMirrorLook matches exact editorial studio looks and activates tint 
     INITIAL_WARDROBE,
   );
   assert.equal(dualMix.asset.id, 'jacket-trousers');
-  assert.equal(dualMix.topAsset?.id, 'blouse-skirt');
+  assert.equal(dualMix.topAsset, null);
   assert.equal(dualMix.lowerAsset?.id, 'ivory-denim');
-  assert.equal(dualMix.tintZone, 'none');
+  assert.equal(dualMix.tintZone, 'top');
+  assert.equal(dualMix.tintColor, '#EBE2D2');
 
   // Huashang cross-module MaMian skirt resolves to dedicated 5-angle studio portrait
   const huashangMix = resolveMirrorLook(
@@ -979,9 +980,9 @@ test('open-front long coats enable front corridor lower splicing and sneaker/cuf
   assert.ok(burgundyDenim.lowerDonorClearY >= 0.58, `Expected denim donor clearY >= 0.58, got ${burgundyDenim.lowerDonorClearY}`);
 });
 
-test('real-photo 4-layer inner-top compositing, inner-top removal under outerwear, mocha trouser splice & denim-to-tailored donor upgrade', () => {
-  // Regression 1: Charcoal blazer + champagne silk bow blouse + mocha wide trousers + loafers
-  // MUST composite 3 independent real studio layers (blazer-denim + blouse-skirt + mocha-suit-set) with ZERO tint fallback
+test('zero-collage studio quality: bans jagged chest cutouts & contrapposto splices, protects camel pocket hand, and preserves 5-angle turntables', () => {
+  // 1. Charcoal blazer + champagne blouse + mocha wide trousers keeps intact straight-standing blazer-denim
+  // (NEVER pastes contrapposto mocha-suit-set or jagged chest V-cutouts!) and applies blotch-free perceptual dye
   const blazerBlouseMocha = resolveMirrorLook(
     {
       outerwearId: 'charcoal-arch-blazer',
@@ -993,90 +994,74 @@ test('real-photo 4-layer inner-top compositing, inner-top removal under outerwea
     INITIAL_WARDROBE,
   );
   assert.equal(blazerBlouseMocha.asset.id, 'blazer-denim');
-  assert.equal(blazerBlouseMocha.topAsset?.id, 'blouse-skirt');
-  assert.equal(blazerBlouseMocha.isTopRemovedUnderOuterwear, false);
-  assert.equal(blazerBlouseMocha.lowerAsset?.id, 'mocha-suit-set');
-  assert.equal(blazerBlouseMocha.tintZone, 'none');
-  assert.ok(
-    blazerBlouseMocha.lowerDonorClearY >= 0.59,
-    `Expected mocha-suit-set lowerDonorClearY >= 0.59 under blazer, got ${blazerBlouseMocha.lowerDonorClearY}`,
-  );
+  assert.equal(blazerBlouseMocha.topAsset, null);
+  assert.equal(blazerBlouseMocha.lowerAsset, null);
+  assert.equal(blazerBlouseMocha.tintZone, 'bottom');
+  assert.equal(blazerBlouseMocha.secondaryTintZone, 'top');
+  assert.equal(blazerBlouseMocha.asset.turntableUrls?.length, 5);
 
-  // Regression 2: Removing inner top (topId: null) under charcoal blazer MUST NOT leave the white poplin shirt visible;
-  // it resolves to the collarless obsidian base layer (black-dress) with isTopRemovedUnderOuterwear = true
+  // 2. Removing inner top (topId: null) under charcoal blazer keeps real blazer lapels intact (topAsset: null)
+  // and applies sleek dark minimalist inner toning (#232428)
   const blazerNoTop = resolveMirrorLook(
     {
       outerwearId: 'charcoal-arch-blazer',
       topId: null,
-      bottomId: 'mocha-wide-trousers',
+      bottomId: 'indigo-wide-denim',
       dressId: null,
       shoesId: 'obsidian-penny-loafers',
     },
     INITIAL_WARDROBE,
   );
   assert.equal(blazerNoTop.asset.id, 'blazer-denim');
-  assert.equal(blazerNoTop.topAsset?.id, 'black-dress');
+  assert.equal(blazerNoTop.topAsset, null);
   assert.equal(blazerNoTop.isTopRemovedUnderOuterwear, true);
-  assert.equal(blazerNoTop.lowerAsset?.id, 'mocha-suit-set');
-  assert.equal(blazerNoTop.tintZone, 'none');
+  assert.equal(blazerNoTop.tintZone, 'top');
+  assert.equal(blazerNoTop.tintColor, '#232428');
 
-  // Regression 3: Switching from indigo wide denim under camel long coat to tailored wool/linen trousers
-  // MUST substitute a neutral tailored wool trouser donor (velvet-vest-trousers) instead of tinting dark indigo jeans
-  for (const bottomId of ['mocha-wide-trousers', 'linen-wide-trousers', 'obsidian-crepe-trousers']) {
-    const res = resolveMirrorLook(
-      {
-        outerwearId: 'camel-wool-coat',
-        topId: 'ivory-merino-knit',
-        bottomId,
-        dressId: null,
-        shoesId: 'espresso-ankle-boots',
-      },
-      INITIAL_WARDROBE,
-      'bottom',
-    );
-    assert.equal(res.asset.id, 'camel-denim');
-    assert.equal(
-      res.lowerAsset?.id,
-      'velvet-vest-trousers',
-      `Expected neutral tailored wool trouser donor for camel-wool-coat + ${bottomId}, got ${res.lowerAsset?.id}`,
-    );
-    assert.equal(res.tintZone, 'bottom');
-  }
+  // 3. Clicking charcoal blazer from DEFAULT_OUTFIT (which had ankle boots) preserves the 5-angle studio look
+  // instead of chopping off ankles with an unrequested shoe splice
+  const clickBlazer = applyFittingRoomGarmentClick(DEFAULT_OUTFIT, {
+    id: 'charcoal-arch-blazer',
+    category: 'outerwear',
+  });
+  const blazerAfterClick = resolveMirrorLook(clickBlazer.outfit, INITIAL_WARDROBE, 'outerwear');
+  assert.equal(blazerAfterClick.asset.id, 'blazer-denim');
+  assert.equal(blazerAfterClick.topAsset, null);
+  assert.equal(blazerAfterClick.lowerAsset, null);
+  assert.equal(blazerAfterClick.shoesAsset, null);
+  assert.equal(blazerAfterClick.asset.turntableUrls?.length, 5);
 
-  // Regression 4: Swapping all 8 photographed inner tops under charcoal-arch-blazer resolves exact studio photography
-  // (either native on blazer-denim / blazer-skirt, or spliced via real-photo topAsset donor) with ZERO tint fallback
-  const expectedTopResolutions: Array<[string, string | null]> = [
-    ['crisp-poplin-shirt', null], // native on blazer-denim
-    ['champagne-silk-blouse', 'blouse-skirt'],
-    ['ivory-merino-knit', null], // native on blazer-skirt (+ ivory-denim lowerAsset)
-    ['oat-cable-sweater', 'oat-cable-skirt'],
-    ['cocoa-merino-polo', 'cocoa-caramel-skirt'],
-    ['hs-pankou-top', 'pankou-denim'],
-    ['hs-jade-pankou-top', 'hs-jade-cinnabar-mamian'],
-    ['ivory-silk-camisole', 'hs-lotus-beizi-look'],
-  ];
-  for (const [topId, expectedDonor] of expectedTopResolutions) {
-    const res = resolveMirrorLook(
-      {
-        outerwearId: 'charcoal-arch-blazer',
-        topId,
-        bottomId: 'indigo-wide-denim',
-        dressId: null,
-        shoesId: 'obsidian-penny-loafers',
-      },
-      INITIAL_WARDROBE,
-      'top',
-    );
-    assert.equal(res.asset.outerwearId, 'charcoal-arch-blazer');
-    assert.equal((res.lowerAsset ?? res.asset).bottomId, 'indigo-wide-denim');
-    assert.equal(
-      res.topAsset?.id ?? null,
-      expectedDonor,
-      `Expected topAsset ${expectedDonor} for ${topId} under charcoal blazer, got ${res.topAsset?.id ?? null}`,
-    );
-    assert.equal((res.topAsset ?? res.asset).topId, topId);
-    assert.equal(res.tintZone, 'none');
-  }
+  // 4. Explicitly clicking shoes STILL splices a clean straight-standing shoe donor (NEVER contrapposto mocha-suit-set)
+  const explicitBootSwap = resolveMirrorLook(
+    {
+      outerwearId: 'charcoal-arch-blazer',
+      topId: 'crisp-poplin-shirt',
+      bottomId: 'indigo-wide-denim',
+      dressId: null,
+      shoesId: 'espresso-ankle-boots',
+    },
+    INITIAL_WARDROBE,
+    'shoes',
+  );
+  assert.equal(explicitBootSwap.shoesAsset?.shoesId, 'espresso-ankle-boots');
+  assert.notEqual(explicitBootSwap.shoesAsset?.id, 'mocha-suit-set');
+
+  // 5. Camel coat open-front corridor stays below & left of her pocket hand so her left hand is NEVER sliced off
+  const camelOat = resolveMirrorLook(
+    {
+      outerwearId: 'camel-wool-coat',
+      topId: 'ivory-merino-knit',
+      bottomId: 'oat-tailored-trousers',
+      dressId: null,
+      shoesId: 'espresso-ankle-boots',
+    },
+    INITIAL_WARDROBE,
+    'bottom',
+  );
+  assert.equal(camelOat.asset.id, 'camel-denim');
+  assert.ok(camelOat.lowerUpperWaistY <= 0.50, `Expected camel-denim waistY <= 0.50 to protect pocket hand, got ${camelOat.lowerUpperWaistY}`);
+  assert.ok(camelOat.lowerOpenBiasX < 0, `Expected camel-denim openBiasX < 0 to clear right-side pocket hand, got ${camelOat.lowerOpenBiasX}`);
 });
+
 
 
