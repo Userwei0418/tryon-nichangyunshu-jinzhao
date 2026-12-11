@@ -7,6 +7,7 @@ import {
   useState,
   type ChangeEvent,
 } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -25,6 +26,7 @@ import {
 } from 'lucide-react';
 import type {
   Garment,
+  GarmentCategory,
   LightingMoodId,
   OutfitSelection,
   StudioSceneId,
@@ -32,6 +34,16 @@ import type {
 } from '../types/wardrobe';
 import { LIGHTING_META } from '../utils/wardrobeLogic';
 import { DEFAULT_STUDIO_SCENE, resolveStudioScene } from '../utils/studioScenes';
+import type { DressingTransitionEvent } from '../utils/dressingTransition';
+import {
+  ATELIER_SPRINGS,
+  createSpringState,
+  resolveDressingSpringConfig,
+  stepSpringInPlace,
+  toMotionSpring,
+  type SpringConfig,
+  type SpringState,
+} from '../utils/springPhysics';
 import type { SpatialMirrorHandle } from './SpatialMirrorStage';
 import {
   applyBodyMorphToGroup,
@@ -55,6 +67,7 @@ interface Atelier3DStageProps {
   onLightingChange: (mood: LightingMoodId) => void;
   studioScene?: StudioSceneId;
   onStudioSceneChange?: (scene: StudioSceneId) => void;
+  dressingEvent?: DressingTransitionEvent | null;
   onCaptureLook: (snapshotUrl: string) => void;
 }
 
@@ -163,6 +176,7 @@ export const Atelier3DStage = forwardRef<SpatialMirrorHandle, Atelier3DStageProp
       lightingMood,
       onLightingChange,
       studioScene = DEFAULT_STUDIO_SCENE,
+      dressingEvent = null,
       onCaptureLook,
     },
     ref,
@@ -178,6 +192,7 @@ export const Atelier3DStage = forwardRef<SpatialMirrorHandle, Atelier3DStageProp
     const [customGlbName, setCustomGlbName] = useState<string | null>(null);
     const [glbStatus, setGlbStatus] = useState<string | null>(null);
     const [webglFallback, setWebglFallback] = useState(false);
+    const [activeWhisper, setActiveWhisper] = useState<DressingTransitionEvent | null>(null);
 
     // Three.js persistent scene refs
     const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
@@ -188,7 +203,33 @@ export const Atelier3DStage = forwardRef<SpatialMirrorHandle, Atelier3DStageProp
     const avatarRootRef = useRef<THREE.Group | null>(null);
     const garmentsRootRef = useRef<THREE.Group | null>(null);
     const customGlbRootRef = useRef<THREE.Group | null>(null);
-    const garmentDisposersRef = useRef<Array<() => void>>([]);
+    const prefersReducedMotion = Boolean(useReducedMotion());
+    const activeMeshesRef = useRef<
+      Map<
+        string,
+        {
+          id: string;
+          category: GarmentCategory;
+          group: THREE.Group;
+          dispose: () => void;
+          enterSpring: SpringState;
+          springConfig: SpringConfig;
+          enterSettled: boolean;
+          materials: THREE.Material[];
+        }
+      >
+    >(new Map());
+    const exitingMeshesRef = useRef<
+      Array<{
+        category: GarmentCategory;
+        group: THREE.Group;
+        dispose: () => void;
+        exitSpring: SpringState;
+        materials: THREE.Material[];
+      }>
+    >([]);
+    const hasHydratedGarmentsRef = useRef(false);
+    const whisperTimerRef = useRef<number | null>(null);
     const lightsRef = useRef<{
       key: THREE.DirectionalLight;
       hemi: THREE.HemisphereLight;
@@ -201,15 +242,27 @@ export const Atelier3DStage = forwardRef<SpatialMirrorHandle, Atelier3DStageProp
     const isSoftwareGlRef = useRef(false);
     const autoSpinRef = useRef(false);
     const explodedTargetRef = useRef(0);
-    const explodedCurrentRef = useRef(0);
+    const explodedSpringRef = useRef<SpringState>(createSpringState(0, 0));
     const camTransitionRef = useRef<{
       active: boolean;
       pos: [number, number, number];
       target: [number, number, number];
+      posSprings: [SpringState, SpringState, SpringState];
+      targetSprings: [SpringState, SpringState, SpringState];
     }>({
       active: false,
       pos: CAMERA_PRESETS.front.pos,
       target: CAMERA_PRESETS.front.target,
+      posSprings: [
+        createSpringState(CAMERA_PRESETS.front.pos[0]),
+        createSpringState(CAMERA_PRESETS.front.pos[1]),
+        createSpringState(CAMERA_PRESETS.front.pos[2]),
+      ],
+      targetSprings: [
+        createSpringState(CAMERA_PRESETS.front.target[0]),
+        createSpringState(CAMERA_PRESETS.front.target[1]),
+        createSpringState(CAMERA_PRESETS.front.target[2]),
+      ],
     });
 
     const wornSpecs = useMemo(
@@ -486,54 +539,132 @@ export const Atelier3DStage = forwardRef<SpatialMirrorHandle, Atelier3DStageProp
 
           let needsMore = false;
 
-          // Smooth camera preset transition (auto-cancels on arrival or user drag)
+          // Smooth spring-driven camera preset transition (auto-cancels on arrival or user drag)
           if (camTransitionRef.current.active) {
-            _camGoalPos.set(...camTransitionRef.current.pos);
-            _camGoalTarget.set(...camTransitionRef.current.target);
+            const ct = camTransitionRef.current;
+            _camGoalPos.set(...ct.pos);
+            _camGoalTarget.set(...ct.target);
             if (isSoftwareGl) {
               camera.position.copy(_camGoalPos);
               controls.target.copy(_camGoalTarget);
-              camTransitionRef.current.active = false;
+              ct.active = false;
             } else {
-              const alpha = 1 - Math.exp(-8.5 * dt);
-              camera.position.lerp(_camGoalPos, alpha);
-              controls.target.lerp(_camGoalTarget, alpha);
-              if (
-                camera.position.distanceTo(_camGoalPos) < 0.008 &&
-                controls.target.distanceTo(_camGoalTarget) < 0.008
-              ) {
+              const p0 = stepSpringInPlace(ct.posSprings[0], ct.pos[0], ATELIER_SPRINGS.cameraGlide, dt);
+              const p1 = stepSpringInPlace(ct.posSprings[1], ct.pos[1], ATELIER_SPRINGS.cameraGlide, dt);
+              const p2 = stepSpringInPlace(ct.posSprings[2], ct.pos[2], ATELIER_SPRINGS.cameraGlide, dt);
+              const t0 = stepSpringInPlace(ct.targetSprings[0], ct.target[0], ATELIER_SPRINGS.cameraGlide, dt);
+              const t1 = stepSpringInPlace(ct.targetSprings[1], ct.target[1], ATELIER_SPRINGS.cameraGlide, dt);
+              const t2 = stepSpringInPlace(ct.targetSprings[2], ct.target[2], ATELIER_SPRINGS.cameraGlide, dt);
+              camera.position.set(ct.posSprings[0].value, ct.posSprings[1].value, ct.posSprings[2].value);
+              controls.target.set(ct.targetSprings[0].value, ct.targetSprings[1].value, ct.targetSprings[2].value);
+              if (p0 && p1 && p2 && t0 && t1 && t2) {
                 camera.position.copy(_camGoalPos);
                 controls.target.copy(_camGoalTarget);
-                camTransitionRef.current.active = false;
+                ct.active = false;
               } else {
                 needsMore = true;
               }
             }
           }
 
-          // Smooth exploded-layer inspection (separates outerwear / bottom / top radially)
+          // Smooth spring-driven exploded-layer inspection + incremental garment wear/remove drape choreography
           const expTarget = explodedTargetRef.current;
-          if (Math.abs(explodedCurrentRef.current - expTarget) > 0.002) {
-            explodedCurrentRef.current = isSoftwareGl
-              ? expTarget
-              : THREE.MathUtils.damp(explodedCurrentRef.current, expTarget, 9, dt);
-            const e = explodedCurrentRef.current;
-            garmentsRoot.children.forEach((child) => {
-              const layer = (child.userData.layerOrder as number | undefined) ?? 1;
-              if (layer === 3) {
-                child.position.set(0, e * 0.02, e * 0.14);
-                child.scale.set(1 + e * 0.06, 1, 1 + e * 0.06);
-              } else if (layer === 2) {
-                child.position.set(0, -e * 0.025, e * 0.04);
-                child.scale.set(1 + e * 0.02, 1, 1 + e * 0.02);
-              } else {
-                child.position.set(0, 0, -e * 0.03);
-                child.scale.set(1, 1, 1);
-              }
-            });
-            if (!isSoftwareGl && Math.abs(explodedCurrentRef.current - expTarget) > 0.003) {
-              needsMore = true;
+          let expMoving = false;
+          if (isSoftwareGl) {
+            if (Math.abs(explodedSpringRef.current.value - expTarget) > 0.001) {
+              explodedSpringRef.current.value = expTarget;
+              explodedSpringRef.current.velocity = 0;
+              expMoving = true;
             }
+          } else {
+            const expWasActive =
+              Math.abs(explodedSpringRef.current.value - expTarget) > 0.001 ||
+              Math.abs(explodedSpringRef.current.velocity) > 0.002;
+            if (expWasActive) {
+              const settled = stepSpringInPlace(
+                explodedSpringRef.current,
+                expTarget,
+                ATELIER_SPRINGS.cameraGlide,
+                dt,
+              );
+              expMoving = true;
+              if (!settled) needsMore = true;
+            }
+          }
+          const e = explodedSpringRef.current.value;
+
+          // Step entering garment spring-drape transitions (weighted fabric drop onto shoulders / rise on lower/shoes)
+          for (const entry of activeMeshesRef.current.values()) {
+            const layer = (entry.group.userData.layerOrder as number | undefined) ?? 1;
+            const basePosY = layer === 3 ? e * 0.02 : layer === 2 ? -e * 0.025 : 0;
+            const basePosZ = layer === 3 ? e * 0.14 : layer === 2 ? e * 0.04 : -e * 0.03;
+            const baseScaleXZ = layer === 3 ? 1 + e * 0.06 : layer === 2 ? 1 + e * 0.02 : 1;
+
+            if (!entry.enterSettled) {
+              if (isSoftwareGl) {
+                entry.enterSpring.value = 1.0;
+                entry.enterSpring.velocity = 0;
+                entry.enterSettled = true;
+              } else {
+                entry.enterSettled = stepSpringInPlace(
+                  entry.enterSpring,
+                  1.0,
+                  entry.springConfig,
+                  dt,
+                );
+              }
+              const sVal = entry.enterSpring.value;
+              // Signed remainder preserves subtle ~2-3% tailored-fabric elastic cushion on landing
+              const inv = 1.0 - sVal;
+              const startDy =
+                entry.category === 'shoes'
+                  ? -0.042
+                  : entry.category === 'bottom'
+                    ? -0.058
+                    : 0.076;
+              entry.group.position.set(0, basePosY + startDy * inv, basePosZ + 0.026 * inv);
+              const s = Math.max(0.92, baseScaleXZ + 0.038 * inv);
+              const sy = Math.max(0.94, 1 - 0.022 * inv);
+              entry.group.scale.set(s, sy, s);
+              const alpha = entry.enterSettled ? 1.0 : Math.min(1.0, Math.max(0.0, sVal * 1.14));
+              for (const mat of entry.materials) {
+                mat.transparent = !entry.enterSettled && alpha < 0.995;
+                mat.opacity = alpha;
+              }
+              if (!entry.enterSettled) {
+                needsMore = true;
+              }
+            } else if (expMoving) {
+              entry.group.position.set(0, basePosY, basePosZ);
+              entry.group.scale.set(baseScaleXZ, 1, baseScaleXZ);
+            }
+          }
+
+          // Step exiting garment spring lift-off & dissolve transitions, then cleanly dispose
+          if (exitingMeshesRef.current.length > 0) {
+            const remaining: typeof exitingMeshesRef.current = [];
+            for (const ex of exitingMeshesRef.current) {
+              const settled = isSoftwareGl
+                ? true
+                : stepSpringInPlace(ex.exitSpring, 1.0, ATELIER_SPRINGS.garmentRemove, dt);
+              const p = Math.min(1.0, Math.max(0.0, ex.exitSpring.value));
+              const liftDy = ex.category === 'shoes' ? -0.036 : 0.062;
+              ex.group.position.set(0, liftDy * p, 0.048 * p);
+              const s = 1 + 0.046 * p;
+              ex.group.scale.set(s, 1, s);
+              for (const mat of ex.materials) {
+                mat.transparent = true;
+                mat.opacity = Math.max(0, 1 - p * 1.08);
+              }
+              if (settled || p >= 0.995) {
+                garmentsRoot.remove(ex.group);
+                ex.dispose();
+              } else {
+                remaining.push(ex);
+                needsMore = true;
+              }
+            }
+            exitingMeshesRef.current = remaining;
           }
 
           // Smooth 360° runway auto-spin
@@ -591,10 +722,14 @@ export const Atelier3DStage = forwardRef<SpatialMirrorHandle, Atelier3DStageProp
         controls.removeEventListener('change', onControlChange);
         controls.dispose();
         mannequin.dispose();
-        for (const disposeFn of garmentDisposersRef.current) {
-          disposeFn();
+        for (const entry of activeMeshesRef.current.values()) {
+          entry.dispose();
         }
-        garmentDisposersRef.current = [];
+        activeMeshesRef.current.clear();
+        for (const ex of exitingMeshesRef.current) {
+          ex.dispose();
+        }
+        exitingMeshesRef.current = [];
         travertine.map.dispose();
         travertine.bumpMap.dispose();
         shadowTex.dispose();
@@ -612,20 +747,37 @@ export const Atelier3DStage = forwardRef<SpatialMirrorHandle, Atelier3DStageProp
       };
     }, []);
 
-    // 2. Rebuild 3D Garment Assemblies whenever wornList changes
+    // 2. Incrementally Diff & Animate 3D Garment Assemblies whenever wornList changes
     useEffect(() => {
       const garmentsRoot = garmentsRootRef.current;
       const renderer = rendererRef.current;
       if (!garmentsRoot || !renderer) return;
 
-      // Cleanly dispose previous garment geometries & materials
-      while (garmentsRoot.children.length > 0) {
-        garmentsRoot.remove(garmentsRoot.children[0]);
+      const reducedMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      const shouldAnimate =
+        hasHydratedGarmentsRef.current && !isSoftwareGlRef.current && !reducedMotion;
+
+      const nextIds = new Set(wornList.map((g) => g.id));
+
+      // Move removed garments into smooth lift-and-dissolve exit queue
+      for (const [id, entry] of activeMeshesRef.current.entries()) {
+        if (nextIds.has(id)) continue;
+        activeMeshesRef.current.delete(id);
+        if (shouldAnimate) {
+          exitingMeshesRef.current.push({
+            category: entry.category,
+            group: entry.group,
+            dispose: entry.dispose,
+            exitSpring: createSpringState(0, 0.55),
+            materials: entry.materials,
+          });
+        } else {
+          garmentsRoot.remove(entry.group);
+          entry.dispose();
+        }
       }
-      for (const disposeFn of garmentDisposersRef.current) {
-        disposeFn();
-      }
-      garmentDisposersRef.current = [];
 
       const maxAniso = renderer.capabilities.getMaxAnisotropy();
       const sorted = [...wornList].sort(
@@ -633,27 +785,60 @@ export const Atelier3DStage = forwardRef<SpatialMirrorHandle, Atelier3DStageProp
       );
 
       for (const item of sorted) {
+        if (activeMeshesRef.current.has(item.id)) continue;
         const built = build3DGarmentAssembly(item, maxAniso);
         applyBodyMorphToGroup(built.group, profile);
-        garmentsRoot.add(built.group);
-        garmentDisposersRef.current.push(built.dispose);
-      }
 
-      // Re-apply exploded state if active
-      const e = explodedCurrentRef.current;
-      if (e > 0.002) {
-        garmentsRoot.children.forEach((child) => {
-          const layer = (child.userData.layerOrder as number | undefined) ?? 1;
-          if (layer === 3) {
-            child.position.set(0, e * 0.02, e * 0.14);
-            child.scale.set(1 + e * 0.06, 1, 1 + e * 0.06);
-          } else if (layer === 2) {
-            child.position.set(0, -e * 0.025, e * 0.04);
-            child.scale.set(1 + e * 0.02, 1, 1 + e * 0.02);
+        const materials: THREE.Material[] = [];
+        built.group.traverse((node) => {
+          const mesh = node as THREE.Mesh;
+          if (!mesh.isMesh || !mesh.material) return;
+          if (Array.isArray(mesh.material)) {
+            for (const m of mesh.material) materials.push(m);
           } else {
-            child.position.set(0, 0, -e * 0.03);
+            materials.push(mesh.material);
           }
         });
+
+        const springCfg = resolveDressingSpringConfig('wear', item.category);
+        if (shouldAnimate) {
+          for (const mat of materials) {
+            mat.transparent = true;
+            mat.opacity = 0;
+          }
+        }
+
+        garmentsRoot.add(built.group);
+        activeMeshesRef.current.set(item.id, {
+          id: item.id,
+          category: item.category,
+          group: built.group,
+          dispose: built.dispose,
+          enterSpring: shouldAnimate ? createSpringState(0.0, 0.45) : createSpringState(1.0, 0),
+          springConfig: springCfg,
+          enterSettled: !shouldAnimate,
+          materials,
+        });
+      }
+
+      hasHydratedGarmentsRef.current = true;
+
+      // Re-apply exploded state on settled garments if active
+      const e = explodedSpringRef.current.value;
+      if (e > 0.002) {
+        for (const entry of activeMeshesRef.current.values()) {
+          if (!entry.enterSettled) continue;
+          const layer = (entry.group.userData.layerOrder as number | undefined) ?? 1;
+          if (layer === 3) {
+            entry.group.position.set(0, e * 0.02, e * 0.14);
+            entry.group.scale.set(1 + e * 0.06, 1, 1 + e * 0.06);
+          } else if (layer === 2) {
+            entry.group.position.set(0, -e * 0.025, e * 0.04);
+            entry.group.scale.set(1 + e * 0.02, 1, 1 + e * 0.02);
+          } else {
+            entry.group.position.set(0, 0, -e * 0.03);
+          }
+        }
       }
 
       // Force immediate render after garment swap so rapid clicks always show the latest outfit
@@ -663,6 +848,19 @@ export const Atelier3DStage = forwardRef<SpatialMirrorHandle, Atelier3DStageProp
       }
       requestRenderRef.current();
     }, [wornList]);
+
+    // Brief editorial whisper feedback on 3D mannequin garment changes
+    useEffect(() => {
+      if (!dressingEvent) return;
+      setActiveWhisper(dressingEvent);
+      if (whisperTimerRef.current) window.clearTimeout(whisperTimerRef.current);
+      whisperTimerRef.current = window.setTimeout(() => {
+        setActiveWhisper((curr) => (curr?.id === dressingEvent.id ? null : curr));
+      }, 1550);
+      return () => {
+        if (whisperTimerRef.current) window.clearTimeout(whisperTimerRef.current);
+      };
+    }, [dressingEvent]);
 
     // 3. Live Body Calibration Morphing & Mannequin Surface Finish
     useEffect(() => {
@@ -729,10 +927,27 @@ export const Atelier3DStage = forwardRef<SpatialMirrorHandle, Atelier3DStageProp
     const handleSelectCameraPreset = (presetId: CameraPresetId) => {
       setCameraPreset(presetId);
       const p = CAMERA_PRESETS[presetId];
+      const cam = cameraRef.current;
+      const ctrl = controlsRef.current;
+      const prev = camTransitionRef.current;
       camTransitionRef.current = {
         active: true,
         pos: p.pos,
         target: p.target,
+        posSprings: cam
+          ? [
+              createSpringState(cam.position.x, prev.active ? prev.posSprings[0].velocity : 0),
+              createSpringState(cam.position.y, prev.active ? prev.posSprings[1].velocity : 0),
+              createSpringState(cam.position.z, prev.active ? prev.posSprings[2].velocity : 0),
+            ]
+          : prev.posSprings,
+        targetSprings: ctrl
+          ? [
+              createSpringState(ctrl.target.x, prev.active ? prev.targetSprings[0].velocity : 0),
+              createSpringState(ctrl.target.y, prev.active ? prev.targetSprings[1].velocity : 0),
+              createSpringState(ctrl.target.z, prev.active ? prev.targetSprings[2].velocity : 0),
+            ]
+          : prev.targetSprings,
       };
       requestRenderRef.current();
     };
@@ -883,6 +1098,68 @@ export const Atelier3DStage = forwardRef<SpatialMirrorHandle, Atelier3DStageProp
             {profile.heightCm}cm / 肩{profile.shoulderCm} / 腰{profile.waistCm} / 臀{profile.hipCm} · 拖拽360°旋转
           </div>
         </div>
+
+        {/* Quiet Editorial Dressing Whisper on 3D Stage (spring-animated) */}
+        <AnimatePresence mode="wait">
+          {activeWhisper && (
+            <motion.div
+              key={activeWhisper.id}
+              role="status"
+              aria-live="polite"
+              initial={
+                prefersReducedMotion
+                  ? { opacity: 1 }
+                  : { opacity: 0, y: -10, scale: 0.94 }
+              }
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={
+                prefersReducedMotion
+                  ? { opacity: 0, transition: { duration: 0.01 } }
+                  : { opacity: 0, y: -6, scale: 0.96, transition: { duration: 0.16 } }
+              }
+              transition={toMotionSpring(ATELIER_SPRINGS.microTactile, prefersReducedMotion)}
+              className={`pointer-events-none absolute top-[54px] left-1/2 -translate-x-1/2 z-20 max-w-[min(360px,calc(100%-2rem))] px-3.5 py-2 rounded-lg border overflow-hidden shadow-sm ${
+                isDarkScene
+                  ? 'bg-[#17191E]/94 border-white/16 text-[#F2EFE9]'
+                  : 'bg-[#FAF9F6]/96 border-[#DCD8CE] text-[#161618]'
+              }`}
+            >
+              <div className="flex items-center gap-2 text-[11px] whitespace-nowrap">
+                {activeWhisper.focusGarment && (
+                  <span
+                    aria-hidden="true"
+                    className="w-2.5 h-2.5 rounded-full border border-black/20 shrink-0"
+                    style={{ backgroundColor: activeWhisper.focusGarment.primaryColor }}
+                  />
+                )}
+                <span className="font-semibold text-[#8A6D3B] shrink-0">
+                  {activeWhisper.actionLabel}
+                </span>
+                {activeWhisper.focusGarment && (
+                  <>
+                    <span aria-hidden="true" className="opacity-35">
+                      ·
+                    </span>
+                    <span className="font-medium truncate max-w-[150px]">
+                      {activeWhisper.focusGarment.name}
+                    </span>
+                  </>
+                )}
+                {activeWhisper.kind === 'swap' &&
+                  activeWhisper.replacedGarment &&
+                  activeWhisper.replacedGarment.id !== activeWhisper.focusGarment?.id && (
+                    <span className="text-[10px] opacity-55 truncate max-w-[100px] hidden sm:inline">
+                      ← {activeWhisper.replacedGarment.name}
+                    </span>
+                  )}
+              </div>
+              <div
+                aria-hidden="true"
+                className="atelier-whisper-bar absolute bottom-0 left-0 right-0 h-[2px] origin-left bg-[#A68B5B]/75"
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* Custom GLB Banner / Error Notice */}
         {(customGlbName || glbStatus) && (

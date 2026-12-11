@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import * as THREE from 'three';
 import {
   Camera,
@@ -39,6 +40,15 @@ import type {
   StudioSceneId,
   VirtualSelfProfile,
 } from '../types/wardrobe';
+import {
+  ATELIER_SPRINGS,
+  createSpringState,
+  resolveDressingSpringConfig,
+  stepSpringInPlace,
+  toMotionSpring,
+  type SpringConfig,
+  type SpringState,
+} from '../utils/springPhysics';
 import {
   DEFAULT_STUDIO_SCENE,
   resolveStudioScene,
@@ -105,6 +115,7 @@ import {
   resolveStudioCutoutUrl,
   resolveStudioSceneImageUrl,
 } from '../utils/cutoutResolver';
+import type { DressingTransitionEvent } from '../utils/dressingTransition';
 import { GarmentVisual } from './GarmentVisual';
 
 const resolveMirrorCutoutUrl = resolveStudioCutoutUrl;
@@ -151,6 +162,7 @@ interface SpatialMirrorStageProps {
   onOpenL2Compare?: () => void;
   studioPlateOverride?: StudioPlateMirrorOverride | null;
   onClearStudioPlate?: () => void;
+  dressingEvent?: DressingTransitionEvent | null;
   onCaptureLook: () => void;
   onSwitchTo3D?: () => void;
 }
@@ -182,17 +194,27 @@ const FRAGMENT_SHADER = `
   uniform sampler2D uTexAdj;
   uniform sampler2D uTexFadeFrom;
   uniform sampler2D uTexPrev;
-  uniform sampler2D uMaskPrev;
+  uniform sampler2D uTexInnerTop;
+  uniform sampler2D uTexInnerTopPrev;
   uniform sampler2D uTexLower;
   uniform sampler2D uTexLowerPrev;
   uniform sampler2D uTexShoes;
   uniform sampler2D uTexShoesPrev;
   uniform sampler2D uSwatchTex;
-  uniform sampler2D uSwatchTex2;
   uniform sampler2D uTexSceneCurr;
   uniform sampler2D uTexScenePrev;
   uniform float uUseNativeAlpha;
   uniform float uUseNativeAlphaPrev;
+  uniform float uHasInnerTop;
+  uniform vec4 uInnerTopAlign;       // (upperNeckCx, donorNeckCx, upperWaistY, donorYOffset)
+  uniform vec4 uInnerTopBounds;      // (bottomY, topY, topHalfW, botHalfW)
+  uniform vec3 uInnerBaseTopCol;
+  uniform vec3 uInnerBaseOuterCol;
+  uniform float uHasInnerTopPrev;
+  uniform vec4 uInnerTopAlignPrev;
+  uniform vec4 uInnerTopBoundsPrev;
+  uniform vec3 uInnerBaseTopColPrev;
+  uniform vec3 uInnerBaseOuterColPrev;
   uniform float uHasLowerLayer;
   uniform vec4 uLowerAlign;       // (upperWaistCx, lowerWaistCx, xScale, upperSoleY)
   uniform vec4 uSpliceParams;     // (hemY, sleeveDrop, openTopW, upperWaistY)
@@ -216,7 +238,6 @@ const FRAGMENT_SHADER = `
   uniform vec4 uSceneMetrics;     // (sceneDarkness, shadowStrength, floorPivotY, reserved)
   uniform float uHasAngles;
   uniform float uHasSwatch;
-  uniform float uHasSwatch2;
 
   uniform vec2 uResolution;
   uniform float uImageAspect;
@@ -243,8 +264,11 @@ const FRAGMENT_SHADER = `
   uniform vec2 uLightPos;
   uniform vec4 uMoodWeights;   // (daylight, golden, runway-dark, tokyo-night), sums to 1.0
 
-  // Optical dressing curtain & before/after split
+  // Optical dressing curtain, spring-driven directional garment drape/swap & before/after split
   uniform float uScanProgress;
+  uniform float uDressingSpring;
+  uniform vec4 uDressingZone;  // (zoneMinY, zoneMaxY, direction: -1 wear / +1 remove / 0 swap, settleAmp)
+  uniform vec3 uDressingTint;  // fabric-harmonized champagne sheen tint
   uniform float uSplitMode;
   uniform float uSplitX;
 
@@ -428,22 +452,25 @@ const FRAGMENT_SHADER = `
     float crownY = uPoseCurr2.w;
     float neckY = uPoseCurr1.w;
 
-    float hDelta = (uHeightScale - 1.0) * 0.36;
-    float yShift = (uv.y - uPoseCurr2.z) * (-hDelta) * centerMask *
-      smoothstep(soleY, soleY + 0.14, uv.y) * smoothstep(crownY + 0.03, crownY - 0.09, uv.y);
+    // Keep head & hair strictly 1:1 aspect ratio: stretch legs/torso up to neckY,
+    // then carry the entire head + hair rigidly at constant vertical shift all the way past crownY!
+    float hDelta = (uHeightScale - 1.0) * 0.34;
+    float yEval = min(uv.y, neckY);
+    float yShift = (yEval - uPoseCurr2.z) * (-hDelta) * centerMask *
+      smoothstep(soleY, soleY + 0.14, yEval) * smoothstep(crownY + 0.10, crownY + 0.03, uv.y);
     float v = clamp(uv.y + yShift, 0.002, 0.998);
 
-    // Protect head/face region above neckY from horizontal width distortion
-    float headProtect = 1.0 - smoothstep(neckY - 0.02, neckY + 0.045, v);
+    // Protect neck, chin, face, and hair completely from shoulder/torso width scaling (even at wide 52cm shoulders)
+    float headProtect = 1.0 - smoothstep(neckY - 0.055, neckY - 0.006, v);
 
-    float shoulderBand = exp(-pow((v - uPoseCurr0.z) / 0.085, 2.0));
+    float shoulderBand = exp(-pow((v - uPoseCurr0.z) / 0.080, 2.0));
     float chestBand    = exp(-pow((v - uPoseCurr1.z) / 0.085, 2.0));
     float waistBand    = exp(-pow((v - uPoseCurr2.z) / 0.085, 2.0));
     float hipBand      = exp(-pow((v - uPoseCurr3.z) / 0.095, 2.0));
 
     float widthFactor = clamp(
       1.0 + headProtect * (
-        (uShoulderScale - 1.0) * 0.40 * shoulderBand +
+        (uShoulderScale - 1.0) * 0.38 * shoulderBand +
         (uChestScale    - 1.0) * 0.34 * chestBand +
         (uWaistScale    - 1.0) * 0.42 * waistBand +
         (uHipScale      - 1.0) * 0.40 * hipBand
@@ -588,6 +615,81 @@ const FRAGMENT_SHADER = `
     return cleanShoePlinthResidual(vec4(s.rgb, clamp(s.a, 0.0, 1.0)), uv);
   }
 
+  // Independent Real-Photo Inner-Top Compositing inside Outerwear Chest V-Opening:
+  // Preserves outerwear lapels, shoulders, sleeves, face, chin, and hair tips at sub-pixel precision
+  // while replacing the visible inner garment with the real studio photograph of the chosen blouse,
+  // turtleneck, cable knit, cocoa polo, pankou top, or sleek minimalist base (when top is removed).
+  vec4 spliceInnerTopWith(
+    vec4 upperSample,
+    vec2 uv,
+    sampler2D texInnerTop,
+    float hasInnerTop,
+    vec4 topAlign,
+    vec4 topBounds,
+    vec3 baseTopCol,
+    vec3 baseOuterCol
+  ) {
+    if (hasInnerTop < 0.5 || upperSample.a < 0.08) return upperSample;
+
+    float upperCx = topAlign.x;
+    float donorCx = topAlign.y;
+    float donorYOff = topAlign.w;
+    float bottomY = topBounds.x;
+    float topY = topBounds.y;
+    float topHalfW = topBounds.z;
+    float botHalfW = topBounds.w;
+
+    // 1. Tight geometric V-corridor envelope (never touches sleeves, trousers below waist, or face above chin)
+    float tY = clamp((uv.y - bottomY) / max(0.04, topY - bottomY), 0.0, 1.0);
+    float halfW = mix(botHalfW, topHalfW, tY);
+    float dx = abs(uv.x - upperCx);
+    float inX = 1.0 - smoothstep(halfW - 0.010, halfW + 0.008, dx);
+    float inBot = smoothstep(bottomY - 0.006, bottomY + 0.008, uv.y);
+    float inTop = 1.0 - smoothstep(topY - 0.014, topY + 0.004, uv.y);
+    float geoMask = inX * inBot * inTop;
+    if (geoMask <= 0.002) return upperSample;
+
+    // 2. Protect dark bob hair tips resting near the collarbone corners so hair always drapes over collars
+    float upperLum = luma(upperSample.rgb);
+    float hairZone = smoothstep(topY - 0.052, topY - 0.016, uv.y) * smoothstep(0.024, 0.042, dx);
+    float isDarkHair = (1.0 - smoothstep(0.16, 0.28, upperLum)) * hairZone;
+    float notHair = 1.0 - isDarkHair;
+
+    // 3. Sub-pixel lapel protection via 2-class perceptual separation (Outerwear Lapel vs Base Inner Top)
+    float outerTopContrast = length(baseOuterCol - baseTopCol);
+    float lapelOpenMask = 1.0;
+    if (outerTopContrast > 0.14) {
+      float dOuter = length(upperSample.rgb - baseOuterCol) * 0.72 + abs(upperLum - luma(baseOuterCol)) * 0.65;
+      float dTop   = length(upperSample.rgb - baseTopCol)   * 0.72 + abs(upperLum - luma(baseTopCol))   * 0.65;
+      // Allow smooth collar-height swap (e.g. turtleneck <-> low V-bow blouse) across bare neck skin inside collar
+      float isNeckSkin =
+        smoothstep(topY - 0.072, topY - 0.032, uv.y) *
+        smoothstep(0.04, 0.12, upperSample.r - upperSample.b) *
+        smoothstep(0.38, 0.58, upperSample.r) *
+        (1.0 - smoothstep(0.034, 0.050, dx));
+      float softOpen = smoothstep(-0.04, 0.09, dOuter - dTop);
+      lapelOpenMask = clamp(max(softOpen, isNeckSkin * 0.96), 0.0, 1.0);
+    } else {
+      // Tone-on-tone outerwear + top (e.g. ivory linen blazer + white shirt): stay cleanly inside lapel crease
+      float narrowW = mix(botHalfW * 0.62, topHalfW * 0.76, tY);
+      lapelOpenMask = 1.0 - smoothstep(narrowW - 0.010, narrowW + 0.008, dx);
+    }
+
+    float useInner = clamp(geoMask * notHair * lapelOpenMask, 0.0, 1.0);
+    if (useInner <= 0.002) return upperSample;
+
+    vec2 topUv = vec2(donorCx + (uv.x - upperCx), uv.y + donorYOff);
+    vec4 topSample = sampleNativeCutoutTex(texInnerTop, topUv);
+    if (topSample.a < 0.5) return upperSample;
+
+    // Subtle 3D cast ambient shadow directly under the outerwear lapel edge
+    float lapelBorder = clamp(4.0 * lapelOpenMask * (1.0 - lapelOpenMask), 0.0, 1.0);
+    float innerLapelAO = 1.0 - clamp(lapelBorder * 0.15 + smoothstep(halfW * 0.58, halfW, dx) * 0.09, 0.0, 0.20);
+    vec3 shadedTop = topSample.rgb * innerLapelAO;
+
+    return vec4(mix(upperSample.rgb, shadedTop, useInner), upperSample.a);
+  }
+
   // Compute exact Waist-to-Sole anchored lower UV so the lower garment waistband meets the upper hem/waist
   // at 0.000px precision while keeping feet grounded directly on the floor.
   vec2 computeLowerLayerUv(vec2 uv, vec4 lowerAlign, vec4 spliceTrap) {
@@ -724,7 +826,7 @@ const FRAGMENT_SHADER = `
   }
 
   // Lightweight 1-tap surface sampler for Sobel micro-normals & Leica unsharp clarity:
-  // Matches active spliced shoes, lower hems, AND open-coat corridors so normals/clarity never mix layers.
+  // Matches active spliced shoes, lower hems, open-coat corridors, AND inner-top V-openings.
   vec4 sampleSurfaceFast(vec2 uv) {
     if (uHasShoesLayer > 0.5 && uv.y < uShoesAlign.z - 0.005) {
       vec2 sUv = clamp(vec2(uShoesAlign.y + (uv.x - uShoesAlign.x) * uShoesScaleX, uv.y + uShoesAlign.w), vec2(0.002), vec2(0.998));
@@ -742,6 +844,14 @@ const FRAGMENT_SHADER = `
       if (inLower) {
         vec2 lUv = clamp(computeLowerLayerUv(uv, uLowerAlign, uSpliceTrapezoid), vec2(0.002), vec2(0.998));
         return texture2D(uTexLower, lUv);
+      }
+    }
+    if (uHasInnerTop > 0.5 && uv.y > uInnerTopBounds.x + 0.004 && uv.y < uInnerTopBounds.y - 0.006) {
+      float tY = clamp((uv.y - uInnerTopBounds.x) / max(0.04, uInnerTopBounds.y - uInnerTopBounds.x), 0.0, 1.0);
+      float halfW = mix(uInnerTopBounds.w, uInnerTopBounds.z, tY) * 0.72;
+      if (abs(uv.x - uInnerTopAlign.x) < halfW) {
+        vec2 tUv = clamp(vec2(uInnerTopAlign.y + (uv.x - uInnerTopAlign.x), uv.y + uInnerTopAlign.w), vec2(0.002), vec2(0.998));
+        return texture2D(uTexInnerTop, tUv);
       }
     }
     return sampleSubjectTex(uTexCurr, uMaskCurr, uv, uUseNativeAlpha);
@@ -1017,11 +1127,11 @@ const FRAGMENT_SHADER = `
     return procRoomCol;
   }
 
-  // Chromatic-locked edge-sharp segmentation for custom scanned & mix-and-match garments
+  // Blotch-free geometric + smooth perceptual segmentation for custom scanned & fallback garment color transfer
   float garmentZoneMaskFor(vec2 p, vec3 rgb, float zone, vec3 srcCol, float fgAlpha) {
     if (zone < 0.5) return 0.0;
 
-    // Strict pinkish-peach skin filter (requires r-g >= 0.055 and r-b >= 0.12) so neutral oat/ivory/champagne fabrics never mask out!
+    // Strict pinkish-peach skin filter so neutral oat/ivory/champagne fabrics never mask out
     float skinScore =
       smoothstep(0.055, 0.105, rgb.r - rgb.g) *
       smoothstep(0.12, 0.22, rgb.r - rgb.b) *
@@ -1030,14 +1140,14 @@ const FRAGMENT_SHADER = `
     float notSkin = 1.0 - skinScore * 0.90;
     float faceY = smoothstep(0.77, 0.725, p.y);
 
-    vec3 nRgb = normalize(rgb + vec3(0.08));
-    vec3 nSrc = normalize(srcCol + vec3(0.08));
+    // Wide, continuous perceptual distance (NEVER hard-thresholds dark creases, seams, or highlights!)
+    vec3 nRgb = normalize(rgb + vec3(0.14));
+    vec3 nSrc = normalize(srcCol + vec3(0.14));
     float dirDist = length(nRgb - nSrc);
     float lumDiff = abs(luma(rgb) - luma(srcCol));
-    float chromaRaw =
-      (1.0 - smoothstep(0.11, 0.26, dirDist)) *
-      (1.0 - smoothstep(0.22, 0.44, lumDiff));
-    float chromaMatch = smoothstep(0.10, 0.48, chromaRaw);
+    float chromaMatch =
+      (1.0 - smoothstep(0.18, 0.44, dirDist)) *
+      (1.0 - smoothstep(0.30, 0.66, lumDiff));
 
     float dx = abs(p.x - 0.5);
     float bodyX = 1.0 - smoothstep(0.18, 0.29, dx);
@@ -1052,20 +1162,22 @@ const FRAGMENT_SHADER = `
       float coreX = 1.0 - smoothstep(0.11, 0.19, dx);
       return clamp(zoneY * coreX * faceY * fgAlpha * notSkin * chromaMatch, 0.0, 1.0);
     } else if (zone < 3.5) {
-      // Bottom (trousers / skirt): stay strictly above shoe tops and exclude lateral blazer hems & hanging sleeves
-      float shoeClearY = smoothstep(0.138, 0.168, p.y);
-      float waistTopY = smoothstep(0.592, 0.558, p.y);
-      float belowHem = 1.0 - smoothstep(uOuterBottomY - 0.016, uOuterBottomY + 0.014, p.y);
-      // Lower legs below outer hem allow full trouser/skirt width; upper waist tapers inside sleeves
-      float lowerLegX = 1.0 - smoothstep(0.115, 0.175, dx);
-      float upperWaistX = 1.0 - smoothstep(0.085, 0.132, dx);
-      // When untinted outerwear shares the same color as trousers (e.g. mocha suit), confine upper zone
-      // strictly to the narrow center V-opening between blazer fronts so blazer body & sleeves stay 100% intact!
+      // Bottom (trousers / skirt):
+      // Strictly below the outerwear hem (belowHem), 100% of non-skin foreground pixels ARE the trousers/skirt!
+      // Trusting the neural foreground alpha directly below the hem completely eliminates dark fold/zipper blotches!
+      float shoeClearY = smoothstep(0.138, 0.164, p.y);
+      float waistTopY = smoothstep(0.594, 0.562, p.y);
+      float belowHem = 1.0 - smoothstep(uOuterBottomY - 0.016, uOuterBottomY + 0.010, p.y);
+      float lowerLegX = 1.0 - smoothstep(0.145, 0.215, dx);
+      float upperWaistX = 1.0 - smoothstep(0.082, 0.128, dx);
       float suitCenterV = 1.0 - smoothstep(0.044, 0.072, dx);
       float guardedUpperX = mix(upperWaistX, suitCenterV, uBottomSleeveGuard);
       float legX = mix(guardedUpperX, lowerLegX, belowHem);
+      // Use smooth perceptual guard ONLY above the outer hem (where blazer/coat panels sit beside trousers);
+      // below the hem, apply a uniform 1.0 fabric coverage across every crease, seam, and highlight!
+      float effectiveColorMask = mix(chromaMatch, 1.0, belowHem);
       zoneY = shoeClearY * waistTopY;
-      return clamp(zoneY * legX * fgAlpha * notSkin * chromaMatch, 0.0, 1.0);
+      return clamp(zoneY * legX * fgAlpha * notSkin * effectiveColorMask, 0.0, 1.0);
     } else {
       zoneY = smoothstep(0.145, 0.21, p.y) * smoothstep(0.76, 0.70, p.y);
       float dressX = 1.0 - smoothstep(0.14, 0.23, dx);
@@ -1255,7 +1367,10 @@ const FRAGMENT_SHADER = `
     return filmicRollOff(acc);
   }
 
-  // Seamless Identity Head-Lock: aligns & composites canonical studio face + hairstyle above curved collar seam
+  // Zero-Artifact Inner-Face Identity Lock (optional toggle):
+  // Blends ONLY inside a soft-feathered inner facial skin oval anchored at mid-face (eyes/cheekbones).
+  // NEVER touches outer hair edges, jawline contour, neck, turtlenecks, shirt collars, or lapels —
+  // making double-chin seams, collar bleed, and cutout halos mathematically impossible.
   vec4 applyIdentityHeadLock(
     vec4 bodySample,
     vec2 fgUv,
@@ -1263,48 +1378,39 @@ const FRAGMENT_SHADER = `
     vec3 targetSkin,
     float lockWeight
   ) {
-    if (lockWeight < 0.005) return bodySample;
+    if (lockWeight < 0.005 || bodySample.a < 0.5) return bodySample;
 
-    float headScale = clamp(uHeadRefAnchor.z / max(0.06, targetAnchor.z), 0.84, 1.18);
+    float faceCenterX = targetAnchor.x;
+    float faceCenterY = targetAnchor.y;
+    float headH = max(0.082, targetAnchor.z);
+
+    // Inner facial oval strictly inside forehead..upper-chin and cheekbone..cheekbone
+    float rx = headH * 0.255;
+    float ry = headH * 0.315;
+    vec2 rel = vec2((fgUv.x - faceCenterX) / rx, (fgUv.y - faceCenterY) / ry);
+    float ovalDist = length(rel);
+    if (ovalDist >= 1.0) return bodySample;
+
+    float headScale = clamp(uHeadRefAnchor.z / headH, 0.93, 1.07);
     vec2 refUv = vec2(
-      uHeadRefAnchor.x + (fgUv.x - targetAnchor.x) * headScale,
-      uHeadRefAnchor.y + (fgUv.y - targetAnchor.y) * headScale
+      uHeadRefAnchor.x + (fgUv.x - faceCenterX) * headScale,
+      uHeadRefAnchor.y + (fgUv.y - faceCenterY) * headScale
     );
-
-    // U-shaped collar seam: dips gently at center neck, rises toward shoulders so collars/lapels stay untouched
-    float dx = abs(fgUv.x - targetAnchor.x);
-    float seamY = targetAnchor.y - 0.004 + smoothstep(0.024, 0.090, dx) * 0.026;
-    float aboveSeam = smoothstep(seamY - 0.011, seamY + 0.017, fgUv.y);
-    float headColX = 1.0 - smoothstep(0.140, 0.215, dx);
-    float headBand = aboveSeam * headColX;
-    if (headBand < 0.004) return bodySample;
-
-    vec4 refHead = vec4(0.0);
-    if (refUv.x > 0.002 && refUv.x < 0.998 && refUv.y > 0.002 && refUv.y < 0.998) {
-      refHead = texture2D(uTexHeadRef, refUv);
+    if (refUv.x <= 0.002 || refUv.x >= 0.998 || refUv.y <= 0.002 || refUv.y >= 0.998) {
+      return bodySample;
     }
 
-    // Subtle skin exposure/tone match at neck seam so exposed necklines blend naturally
-    float isRefSkin =
-      smoothstep(0.04, 0.13, refHead.r - refHead.b) *
-      smoothstep(0.38, 0.62, refHead.r) *
-      (1.0 - smoothstep(0.12, 0.28, abs(refHead.r - refHead.g - 0.10))) *
-      refHead.a;
-    vec3 skinRatio = clamp(targetSkin / max(uHeadRefSkin, vec3(0.12)), vec3(0.86), vec3(1.16));
-    vec3 harmonizedRefRgb = mix(
-      refHead.rgb,
-      clamp(refHead.rgb * skinRatio, 0.0, 1.0),
-      isRefSkin * 0.42
-    );
+    vec4 refHead = texture2D(uTexHeadRef, refUv);
+    if (refHead.a < 0.85) return bodySample;
 
-    // Replace both premultiplied RGB and Alpha above seam so old hair/earrings never poke out
-    float mixW = clamp(headBand * lockWeight, 0.0, 1.0);
-    vec3 premulBody = bodySample.rgb * bodySample.a;
-    vec3 premulRef = harmonizedRefRgb * refHead.a;
-    float outAlpha = mix(bodySample.a, refHead.a, mixW);
-    vec3 outPremul = mix(premulBody, premulRef, mixW);
-    vec3 outRgb = outAlpha > 0.002 ? clamp(outPremul / outAlpha, 0.0, 1.0) : bodySample.rgb;
-    return vec4(outRgb, outAlpha);
+    // Full skin-tone & exposure harmonization so the inner facial features match target studio lighting
+    vec3 skinRatio = clamp(targetSkin / max(uHeadRefSkin, vec3(0.12)), vec3(0.76), vec3(1.28));
+    vec3 matchedRef = clamp(refHead.rgb * skinRatio, 0.0, 1.0);
+
+    // Wide smooth radial feathering: 100% seamless perimeter fade into the photo's real cheeks, jaw & hair
+    float innerMask = smoothstep(1.0, 0.38, ovalDist);
+    float mixW = clamp(innerMask * lockWeight * 0.88, 0.0, 1.0);
+    return vec4(mix(bodySample.rgb, matchedRef, mixW), bodySample.a);
   }
 
   vec3 renderMirrorAt(vec2 screenUv, float viewAspect, bool highDetail) {
@@ -1330,10 +1436,50 @@ const FRAGMENT_SHADER = `
     //    Straight coat lapels & facial proportions stay 100% straight while orbiting smoothly in 2.5D.
     vec2 fgUv = applyProjectiveMat(uFgPerspMat, calUv);
 
-    // Sample current & previous multi-layer neural-matted subjects (Upper + optional Lower + optional Shoes)
-    vec4 currSubj = spliceLowerGarmentWith(
-      sampleTurntableSubject(fgUv),
-      fgUv,
+    // Subtle spring-driven zone-scoped fabric settle displacement during active garment wear / remove / swap
+    // Strictly protects the head/face above y=0.76 and untouched body zones from moving a single pixel
+    vec2 currFgUv = fgUv;
+    vec2 prevFgUv = fgUv;
+    if (uSplitMode < 0.5 && (uScanProgress < 0.999 || abs(1.0 - uDressingSpring) > 0.001)) {
+      float zMin = uDressingZone.x;
+      float zMax = min(uDressingZone.y, 0.77);
+      float zDir = uDressingZone.z;
+      float zAmp = uDressingZone.w;
+      float inBand = smoothstep(zMin - 0.05, zMin + 0.04, fgUv.y) *
+        (1.0 - smoothstep(zMax - 0.04, zMax + 0.05, fgUv.y));
+      float p = clamp(uScanProgress, 0.0, 1.0);
+      // Signed spring remainder: starts at +1.0, gently overshoots to ~-0.03 for organic silk settle, then rests at 0.0
+      float springRemain = clamp(1.0 - uDressingSpring, -0.09, 1.0);
+      float exitCurve = p * p * (3.0 - 2.0 * p);
+      if (zDir < -0.5) {
+        // Wear / Preset: incoming garment drapes downward with weighted-fabric spring cushion
+        currFgUv.y = clamp(fgUv.y + springRemain * zAmp * 1.15 * inBand, 0.002, 0.998);
+      } else if (zDir > 0.5) {
+        // Remove: outgoing garment lifts gently upward as it dissolves
+        prevFgUv.y = clamp(fgUv.y - exitCurve * zAmp * 1.12 * inBand, 0.002, 0.998);
+      } else {
+        // Tailored same-slot swap (top/bottom/outerwear/shoes): spring rail glide + soft vertical settle
+        float horizIn = springRemain * zAmp * 1.25 * inBand;
+        float horizOut = exitCurve * zAmp * 0.98 * inBand;
+        currFgUv = clamp(fgUv + vec2(-horizIn, springRemain * zAmp * 0.42 * inBand), vec2(0.002), vec2(0.998));
+        prevFgUv = clamp(fgUv + vec2(horizOut, 0.0), vec2(0.002), vec2(0.998));
+      }
+    }
+
+    // Sample current & previous 4-layer neural-matted subjects (Outerwear + Inner Top + Lower + Shoes)
+    vec4 currSubj = spliceInnerTopWith(
+      sampleTurntableSubject(currFgUv),
+      currFgUv,
+      uTexInnerTop,
+      uHasInnerTop,
+      uInnerTopAlign,
+      uInnerTopBounds,
+      uInnerBaseTopCol,
+      uInnerBaseOuterCol
+    );
+    currSubj = spliceLowerGarmentWith(
+      currSubj,
+      currFgUv,
       uTexLower,
       uHasLowerLayer,
       uLowerAlign,
@@ -1342,16 +1488,26 @@ const FRAGMENT_SHADER = `
     );
     currSubj = spliceShoesLayerWith(
       currSubj,
-      fgUv,
+      currFgUv,
       uTexShoes,
       uHasShoesLayer,
       uShoesAlign,
       uShoesScaleX
     );
 
-    vec4 prevSubj = spliceLowerGarmentWith(
-      sampleSubjectTex(uTexPrev, uMaskPrev, fgUv, uUseNativeAlphaPrev),
-      fgUv,
+    vec4 prevSubj = spliceInnerTopWith(
+      sampleSubjectTex(uTexPrev, uMaskCurr, prevFgUv, uUseNativeAlphaPrev),
+      prevFgUv,
+      uTexInnerTopPrev,
+      uHasInnerTopPrev,
+      uInnerTopAlignPrev,
+      uInnerTopBoundsPrev,
+      uInnerBaseTopColPrev,
+      uInnerBaseOuterColPrev
+    );
+    prevSubj = spliceLowerGarmentWith(
+      prevSubj,
+      prevFgUv,
       uTexLowerPrev,
       uHasLowerLayerPrev,
       uLowerAlignPrev,
@@ -1360,7 +1516,7 @@ const FRAGMENT_SHADER = `
     );
     prevSubj = spliceShoesLayerWith(
       prevSubj,
-      fgUv,
+      prevFgUv,
       uTexShoesPrev,
       uHasShoesLayerPrev,
       uShoesAlignPrev,
@@ -1387,22 +1543,23 @@ const FRAGMENT_SHADER = `
     vec3 colCurr = currSubj.rgb;
     float alphaCurr = currSubj.a;
 
-    // 3. Dual-zone chromatic-locked custom fabric transfer strictly inside foreground subject
+    // 3. Luminance-preserving blotch-free fabric color transfer (strictly for custom-scanned / rare fallback pieces)
     vec3 origCurr = colCurr;
     if (uTintZone > 0.5 && alphaCurr > 0.05) {
       float zMask = garmentZoneMaskFor(fgUv, origCurr, uTintZone, uSourceColor, alphaCurr);
       if (zMask > 0.01) {
         float lum = luma(origCurr);
-        float srcLum = max(0.14, luma(uSourceColor));
-        float foldDelta = clamp((lum - srcLum) / max(0.16, srcLum), -0.55, 0.65);
+        float srcLum = max(0.09, luma(uSourceColor));
+        float relShade = pow(clamp(lum / srcLum, 0.18, 2.25), 0.70);
+        float hiLift = max(0.0, lum - srcLum) * 0.07;
 
         vec3 targetFabric = uTintColor;
         if (uHasSwatch > 0.5) {
           vec2 tileUv = fract(fgUv * vec2(7.0, 9.0));
           vec3 swatchSample = texture2D(uSwatchTex, tileUv).rgb;
-          targetFabric = mix(uTintColor, swatchSample, 0.74);
+          targetFabric = mix(uTintColor, swatchSample, 0.72);
         }
-        vec3 draped = targetFabric * clamp(0.89 + foldDelta * 0.30, 0.50, 1.18);
+        vec3 draped = clamp(targetFabric * relShade + vec3(hiLift), 0.0, 1.0);
         colCurr = mix(colCurr, draped, zMask * 0.94);
       }
     }
@@ -1410,16 +1567,10 @@ const FRAGMENT_SHADER = `
       float zMask2 = garmentZoneMaskFor(fgUv, origCurr, uTintZone2, uSourceColor2, alphaCurr);
       if (zMask2 > 0.01) {
         float lum = luma(origCurr);
-        float srcLum = max(0.14, luma(uSourceColor2));
-        float foldDelta = clamp((lum - srcLum) / max(0.16, srcLum), -0.55, 0.65);
-
-        vec3 targetFabric2 = uTintColor2;
-        if (uHasSwatch2 > 0.5) {
-          vec2 tileUv = fract(fgUv * vec2(7.0, 9.0));
-          vec3 swatchSample2 = texture2D(uSwatchTex2, tileUv).rgb;
-          targetFabric2 = mix(uTintColor2, swatchSample2, 0.74);
-        }
-        vec3 draped2 = targetFabric2 * clamp(0.89 + foldDelta * 0.30, 0.50, 1.18);
+        float srcLum = max(0.09, luma(uSourceColor2));
+        float relShade = pow(clamp(lum / srcLum, 0.18, 2.25), 0.70);
+        float hiLift = max(0.0, lum - srcLum) * 0.07;
+        vec3 draped2 = clamp(uTintColor2 * relShade + vec3(hiLift), 0.0, 1.0);
         colCurr = mix(colCurr, draped2, zMask2 * 0.92);
       }
     }
@@ -1440,14 +1591,46 @@ const FRAGMENT_SHADER = `
         fgAlpha = prevSubj.a;
       }
     } else if (uScanProgress < 0.999) {
-      float ease = uScanProgress * uScanProgress * (3.0 - 2.0 * uScanProgress);
-      float beamY = 1.06 - ease * 1.12;
-      float veil = smoothstep(beamY - 0.22, beamY + 0.22, fgUv.y);
-      float blendFactor = clamp(mix(ease, veil, 0.56), 0.0, 1.0);
+      float p = clamp(uScanProgress, 0.0, 1.0);
+      float ease = 1.0 - pow(1.0 - p, 3.0);
+      float zMin = uDressingZone.x;
+      float zMax = uDressingZone.y;
+      float zDir = uDressingZone.z;
+      float zSpan = max(0.14, zMax - zMin);
+      float inZone = smoothstep(zMin - 0.06, zMin + 0.04, fgUv.y) *
+        (1.0 - smoothstep(zMax - 0.04, zMax + 0.06, fgUv.y));
+
+      float veil = ease;
+      float shimmerLine = 0.0;
+
+      if (zDir < -0.5) {
+        // Top-to-bottom silk drape strictly across the affected garment zone
+        float beamY = (zMax + 0.08) - ease * (zSpan + 0.16);
+        veil = smoothstep(beamY - 0.14, beamY + 0.14, fgUv.y);
+        shimmerLine = exp(-abs(fgUv.y - beamY) * 46.0) * inZone;
+      } else if (zDir > 0.5) {
+        // Bottom-to-top airy lift-off for removing garments
+        float beamY = (zMin - 0.08) + ease * (zSpan + 0.16);
+        veil = 1.0 - smoothstep(beamY - 0.14, beamY + 0.14, fgUv.y);
+        shimmerLine = exp(-abs(fgUv.y - beamY) * 46.0) * inZone;
+      } else {
+        // Tailored diagonal/lateral rail wipe for top/bottom/shoes slot swaps
+        float diagCoord = clamp((fgUv.x - 0.24) / 0.52, 0.0, 1.0) * 0.72 +
+          clamp((zMax - fgUv.y) / zSpan, 0.0, 1.0) * 0.28;
+        float sweepFront = -0.16 + ease * 1.32;
+        veil = 1.0 - smoothstep(sweepFront - 0.18, sweepFront + 0.18, diagCoord);
+        shimmerLine = exp(-abs(diagCoord - sweepFront) * 26.0) * inZone;
+      }
+
+      // Inside target garment zone use directional veil; outside zone keep clean fast settle
+      float zoneBlend = clamp(mix(ease, veil, 0.68), 0.0, 1.0);
+      float outsideBlend = smoothstep(0.0, 0.55, p);
+      float blendFactor = mix(outsideBlend, zoneBlend, inZone);
+
       vec3 premul = mix(prevSubj.rgb * prevSubj.a, colCurr * alphaCurr, blendFactor);
       fgAlpha = mix(prevSubj.a, alphaCurr, blendFactor);
       subjCol = fgAlpha > 0.001 ? premul / fgAlpha : colCurr;
-      veilGlow = exp(-abs(fgUv.y - beamY) * 58.0) * sin(uScanProgress * 3.14159) * fgAlpha;
+      veilGlow = shimmerLine * sin(p * 3.14159) * fgAlpha;
     }
 
     // 5. Render Fixed Architectural Studio Backdrop (100% invariant on garment change + live grounded floor shadow)
@@ -1459,7 +1642,7 @@ const FRAGMENT_SHADER = `
       vec2 texel = highDetail ? vec2(0.0012, 0.0015) : vec2(0.0018, 0.0022);
       float fgCore = 1.0;
       vec3 litSubject = relightForegroundSubject(subjCol, fgUv, fgAlpha, texel, fgCore);
-      litSubject += vec3(0.88, 0.80, 0.62) * veilGlow * 0.26;
+      litSubject += uDressingTint * veilGlow * 0.24;
 
       // Optical silhouette light-wrap & ambient edge decontamination (eliminates hard "贴图" cutout edges!)
       float darkFactor = clamp(uMoodWeights.z + uMoodWeights.w + uSceneMetrics.x * 1.4, 0.0, 1.0);
@@ -1613,6 +1796,7 @@ export const SpatialMirrorStage = forwardRef<
     onOpenL2Compare,
     studioPlateOverride = null,
     onClearStudioPlate,
+    dressingEvent = null,
     onCaptureLook,
     onSwitchTo3D,
   },
@@ -1640,7 +1824,10 @@ export const SpatialMirrorStage = forwardRef<
   const [isDragging, setIsDragging] = useState(false);
   const [baselineA, setBaselineA] = useState<BaselineMeta | null>(null);
   const [baselinePinned, setBaselinePinned] = useState(false);
-  const [headLockEnabled, setHeadLockEnabled] = useState(true);
+  const [headLockEnabled, setHeadLockEnabled] = useState(false);
+  const prefersReducedMotion = Boolean(useReducedMotion());
+  const [activeWhisper, setActiveWhisper] = useState<DressingTransitionEvent | null>(null);
+  const [pulsingCalloutCat, setPulsingCalloutCat] = useState<GarmentCategory | null>(null);
 
   const activeSceneId = studioScene ?? internalStudioScene;
   const activeSceneSpec = useMemo(() => resolveStudioScene(activeSceneId), [activeSceneId]);
@@ -1705,6 +1892,10 @@ export const SpatialMirrorStage = forwardRef<
     ? (studioPlateOverride?.imageUrl ?? resolvedLook.asset.imageUrl)
     : resolvedLook.asset.imageUrl;
 
+  const activeTopUrl = isStudioPlateActive
+    ? null
+    : (resolvedLook.topAsset?.imageUrl ?? null);
+
   const activeLowerUrl = isStudioPlateActive
     ? null
     : (resolvedLook.lowerAsset?.imageUrl ?? null);
@@ -1713,15 +1904,15 @@ export const SpatialMirrorStage = forwardRef<
     ? null
     : (resolvedLook.shoesAsset?.imageUrl ?? null);
 
-  const activeCompositeKey = `${activePrimaryUrl}|${activeLowerUrl ?? ''}|${activeShoesUrl ?? ''}`;
+  const activeCompositeKey = `${activePrimaryUrl}|${activeTopUrl ?? ''}|${activeLowerUrl ?? ''}|${activeShoesUrl ?? ''}`;
 
   const activeTurntableUrls = useMemo(() => {
     if (isStudioPlateActive && studioPlateOverride) {
       return [studioPlateOverride.imageUrl];
     }
-    // When upper, lower, or shoe photos are independently spliced, stay in crisp aligned frontal 2.5D mode
-    // so all layers remain 100% locked across the waist/hem/ankle seams.
-    if (resolvedLook.lowerAsset || resolvedLook.shoesAsset) {
+    // When inner-top, lower, or shoe photos are independently spliced, stay in crisp aligned frontal 2.5D mode
+    // so all layers remain 100% locked across the lapel/waist/hem/ankle seams.
+    if (resolvedLook.topAsset || resolvedLook.lowerAsset || resolvedLook.shoesAsset) {
       return [resolvedLook.asset.imageUrl];
     }
     const { asset } = resolvedLook;
@@ -1802,10 +1993,21 @@ export const SpatialMirrorStage = forwardRef<
   const velocityRef = useRef<MirrorVelocity>({ yaw: 0, panX: 0, panY: 0 });
   const momentumActiveRef = useRef(false);
   const hasMountedMeasurementsRef = useRef(false);
-  const scanAnimRef = useRef<{ active: boolean; progress: number }>({
+  const scanAnimRef = useRef<{
+    active: boolean;
+    progress: number;
+    spring: SpringState;
+    springConfig: SpringConfig;
+  }>({
     active: false,
     progress: 1.0,
+    spring: createSpringState(1.0, 0),
+    springConfig: ATELIER_SPRINGS.garmentWear,
   });
+  const dressingEventRef = useRef<DressingTransitionEvent | null>(dressingEvent);
+  dressingEventRef.current = dressingEvent;
+  const whisperTimerRef = useRef<number | null>(null);
+  const calloutPulseTimerRef = useRef<number | null>(null);
 
   // Pointer drag, multi-touch pinch-to-zoom, and touch loupe tracking refs
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -2088,17 +2290,27 @@ export const SpatialMirrorStage = forwardRef<
       uTexAdj: { value: placeholderTex },
       uTexFadeFrom: { value: placeholderTex },
       uTexPrev: { value: placeholderTex },
-      uMaskPrev: { value: emptyMaskTex },
+      uTexInnerTop: { value: placeholderTex },
+      uTexInnerTopPrev: { value: placeholderTex },
       uTexLower: { value: placeholderTex },
       uTexLowerPrev: { value: placeholderTex },
       uTexShoes: { value: placeholderTex },
       uTexShoesPrev: { value: placeholderTex },
       uSwatchTex: { value: placeholderTex },
-      uSwatchTex2: { value: placeholderTex },
       uTexSceneCurr: { value: placeholderTex },
       uTexScenePrev: { value: placeholderTex },
       uUseNativeAlpha: { value: 1.0 },
       uUseNativeAlphaPrev: { value: 1.0 },
+      uHasInnerTop: { value: 0.0 },
+      uInnerTopAlign: { value: new THREE.Vector4(0.5, 0.5, 0.58, 0.0) },
+      uInnerTopBounds: { value: new THREE.Vector4(0.58, 0.77, 0.056, 0.044) },
+      uInnerBaseTopCol: { value: new THREE.Color('#EEECE7').convertLinearToSRGB() },
+      uInnerBaseOuterCol: { value: new THREE.Color('#36383B').convertLinearToSRGB() },
+      uHasInnerTopPrev: { value: 0.0 },
+      uInnerTopAlignPrev: { value: new THREE.Vector4(0.5, 0.5, 0.58, 0.0) },
+      uInnerTopBoundsPrev: { value: new THREE.Vector4(0.58, 0.77, 0.056, 0.044) },
+      uInnerBaseTopColPrev: { value: new THREE.Color('#EEECE7').convertLinearToSRGB() },
+      uInnerBaseOuterColPrev: { value: new THREE.Color('#36383B').convertLinearToSRGB() },
       uHasLowerLayer: { value: 0.0 },
       uLowerAlign: { value: new THREE.Vector4(0.5, 0.5, 1.0, 0.085) },
       uSpliceParams: { value: new THREE.Vector4(0.54, 0.05, 0.0, 0.57) },
@@ -2122,7 +2334,6 @@ export const SpatialMirrorStage = forwardRef<
       uSceneMetrics: { value: new THREE.Vector4(0.0, 0.92, 0.145, 0.0) },
       uHasAngles: { value: 0.0 },
       uHasSwatch: { value: 0.0 },
-      uHasSwatch2: { value: 0.0 },
       uResolution: { value: new THREE.Vector2(initW, initH) },
       uImageAspect: { value: 0.75 },
       uFgPerspMat: { value: fgPerspMat },
@@ -2149,6 +2360,9 @@ export const SpatialMirrorStage = forwardRef<
         ),
       },
       uScanProgress: { value: 1.0 },
+      uDressingSpring: { value: 1.0 },
+      uDressingZone: { value: new THREE.Vector4(0.04, 0.94, -1.0, 0.009) },
+      uDressingTint: { value: new THREE.Vector3(0.88, 0.80, 0.64) },
       uSplitMode: { value: 0.0 },
       uSplitX: { value: 0.5 },
       uHeightScale: { value: 1.0 },
@@ -2200,7 +2414,7 @@ export const SpatialMirrorStage = forwardRef<
       uHeadRefAnchor: {
         value: new THREE.Vector4(
           DEFAULT_HEAD_ANCHOR.centerX,
-          DEFAULT_HEAD_ANCHOR.neckY,
+          DEFAULT_HEAD_ANCHOR.faceCenterY,
           DEFAULT_HEAD_ANCHOR.headHeight,
           DEFAULT_HEAD_ANCHOR.crownY,
         ),
@@ -2215,7 +2429,7 @@ export const SpatialMirrorStage = forwardRef<
       uHeadCurrAnchor: {
         value: new THREE.Vector4(
           DEFAULT_HEAD_ANCHOR.centerX,
-          DEFAULT_HEAD_ANCHOR.neckY,
+          DEFAULT_HEAD_ANCHOR.faceCenterY,
           DEFAULT_HEAD_ANCHOR.headHeight,
           DEFAULT_HEAD_ANCHOR.crownY,
         ),
@@ -2230,7 +2444,7 @@ export const SpatialMirrorStage = forwardRef<
       uHeadPrevAnchor: {
         value: new THREE.Vector4(
           DEFAULT_HEAD_ANCHOR.centerX,
-          DEFAULT_HEAD_ANCHOR.neckY,
+          DEFAULT_HEAD_ANCHOR.faceCenterY,
           DEFAULT_HEAD_ANCHOR.headHeight,
           DEFAULT_HEAD_ANCHOR.crownY,
         ),
@@ -2477,7 +2691,7 @@ export const SpatialMirrorStage = forwardRef<
           activePoseAdjRef.current = nextAdj.poseKeypoints;
           (uniforms.uHeadCurrAnchor.value as THREE.Vector4).set(
             nextPrimary.headAnchor.centerX,
-            nextPrimary.headAnchor.neckY,
+            nextPrimary.headAnchor.faceCenterY,
             nextPrimary.headAnchor.headHeight,
             nextPrimary.headAnchor.crownY,
           );
@@ -2637,15 +2851,32 @@ export const SpatialMirrorStage = forwardRef<
             : 0.0;
 
         if (scanAnimRef.current.active) {
-          scanAnimRef.current.progress = isSoftwareGl
-            ? 1.0
-            : Math.min(1.0, scanAnimRef.current.progress + dt * 5.2);
-          uniforms.uScanProgress.value = scanAnimRef.current.progress;
-          if (scanAnimRef.current.progress >= 1.0) {
+          if (isSoftwareGl) {
+            scanAnimRef.current.progress = 1.0;
+            scanAnimRef.current.spring.value = 1.0;
+            scanAnimRef.current.spring.velocity = 0;
             scanAnimRef.current.active = false;
           } else {
-            needsMore = true;
+            const settled = stepSpringInPlace(
+              scanAnimRef.current.spring,
+              1.0,
+              scanAnimRef.current.springConfig,
+              dt,
+            );
+            // Monotonic veil progress clamped to [0, 1] while spring displacement preserves gentle settle overshoot
+            scanAnimRef.current.progress = Math.max(
+              scanAnimRef.current.progress,
+              Math.min(1.0, Math.max(0.0, scanAnimRef.current.spring.value)),
+            );
+            if (settled) {
+              scanAnimRef.current.progress = 1.0;
+              scanAnimRef.current.active = false;
+            } else {
+              needsMore = true;
+            }
           }
+          uniforms.uScanProgress.value = scanAnimRef.current.progress;
+          uniforms.uDressingSpring.value = scanAnimRef.current.spring.value;
         }
 
         if (sceneMixRef.current < 1.0) {
@@ -2680,7 +2911,7 @@ export const SpatialMirrorStage = forwardRef<
       uniforms.uTexHeadRef.value = refAsset.tex;
       (uniforms.uHeadRefAnchor.value as THREE.Vector4).set(
         refAsset.headAnchor.centerX,
-        refAsset.headAnchor.neckY,
+        refAsset.headAnchor.faceCenterY,
         refAsset.headAnchor.headHeight,
         refAsset.headAnchor.crownY,
       );
@@ -2772,7 +3003,6 @@ export const SpatialMirrorStage = forwardRef<
       if (capturedPrevSnapshot || !isNewComposite || baselinePinnedRef.current) return;
       capturedPrevSnapshot = true;
       u.uTexPrev.value = u.uTexCurr.value;
-      u.uMaskPrev.value = u.uMaskCurr.value;
       u.uUseNativeAlphaPrev.value = u.uUseNativeAlpha.value;
       (u.uHeadPrevAnchor.value as THREE.Vector4).copy(
         u.uHeadCurrAnchor.value as THREE.Vector4,
@@ -2780,6 +3010,12 @@ export const SpatialMirrorStage = forwardRef<
       (u.uHeadPrevSkin.value as THREE.Vector3).copy(
         u.uHeadCurrSkin.value as THREE.Vector3,
       );
+      u.uTexInnerTopPrev.value = u.uTexInnerTop.value;
+      u.uHasInnerTopPrev.value = u.uHasInnerTop.value;
+      (u.uInnerTopAlignPrev.value as THREE.Vector4).copy(u.uInnerTopAlign.value as THREE.Vector4);
+      (u.uInnerTopBoundsPrev.value as THREE.Vector4).copy(u.uInnerTopBounds.value as THREE.Vector4);
+      (u.uInnerBaseTopColPrev.value as THREE.Color).copy(u.uInnerBaseTopCol.value as THREE.Color);
+      (u.uInnerBaseOuterColPrev.value as THREE.Color).copy(u.uInnerBaseOuterCol.value as THREE.Color);
       u.uTexLowerPrev.value = u.uTexLower.value;
       u.uHasLowerLayerPrev.value = u.uHasLowerLayer.value;
       (u.uLowerAlignPrev.value as THREE.Vector4).copy(u.uLowerAlign.value as THREE.Vector4);
@@ -2793,12 +3029,48 @@ export const SpatialMirrorStage = forwardRef<
     };
 
     const triggerCrossfadeVeil = (u: Record<string, THREE.IUniform>) => {
-      if (isSoftwareGlRef.current) {
-        scanAnimRef.current = { active: false, progress: 1.0 };
+      const reducedMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      const ev = dressingEventRef.current;
+      const s = ev?.shader ?? {
+        zoneMinY: 0.04,
+        zoneMaxY: 0.94,
+        direction: -1,
+        settleAmp: 0.009,
+        durationSec: 0.42,
+        accentRgb: [0.88, 0.80, 0.64] as [number, number, number],
+      };
+      (u.uDressingZone.value as THREE.Vector4).set(
+        s.zoneMinY,
+        s.zoneMaxY,
+        s.direction,
+        s.settleAmp,
+      );
+      (u.uDressingTint.value as THREE.Vector3).set(
+        s.accentRgb[0],
+        s.accentRgb[1],
+        s.accentRgb[2],
+      );
+      const springCfg = resolveDressingSpringConfig(ev?.kind, ev?.category);
+      if (isSoftwareGlRef.current || reducedMotion) {
+        scanAnimRef.current = {
+          active: false,
+          progress: 1.0,
+          spring: createSpringState(1.0, 0),
+          springConfig: springCfg,
+        };
         u.uScanProgress.value = 1.0;
+        u.uDressingSpring.value = 1.0;
       } else {
-        scanAnimRef.current = { active: true, progress: 0.0 };
+        scanAnimRef.current = {
+          active: true,
+          progress: 0.0,
+          spring: createSpringState(0.0, 0.35),
+          springConfig: springCfg,
+        };
         u.uScanProgress.value = 0.0;
+        u.uDressingSpring.value = 0.0;
       }
     };
 
@@ -2806,6 +3078,40 @@ export const SpatialMirrorStage = forwardRef<
     if (isNewComposite) {
       snapshotCurrentCompositeToPrev(uniforms);
     }
+
+    const syncInnerTopUniforms = (
+      u: Record<string, THREE.IUniform>,
+      upperAsset: CachedMirrorAsset,
+      topLoaded: CachedMirrorAsset,
+    ) => {
+      const upperCx = upperAsset.headAnchor.centerX;
+      const donorCx = topLoaded.headAnchor.centerX;
+      const topY = Math.min(0.778, upperAsset.headAnchor.chinY - 0.004);
+      const donorYOffset = Math.max(
+        -0.025,
+        Math.min(0.025, topLoaded.headAnchor.chinY - upperAsset.headAnchor.chinY),
+      );
+      u.uTexInnerTop.value = topLoaded.tex;
+      (u.uInnerTopAlign.value as THREE.Vector4).set(
+        upperCx,
+        donorCx,
+        resolvedLook.topSpliceBottomY,
+        donorYOffset,
+      );
+      (u.uInnerTopBounds.value as THREE.Vector4).set(
+        resolvedLook.topSpliceBottomY,
+        topY,
+        resolvedLook.topSpliceTopHalfW,
+        resolvedLook.topSpliceBotHalfW,
+      );
+      (u.uInnerBaseTopCol.value as THREE.Color)
+        .set(resolvedLook.topBaseColor ?? '#EEECE7')
+        .convertLinearToSRGB();
+      (u.uInnerBaseOuterCol.value as THREE.Color)
+        .set(resolvedLook.topBaseOuterColor ?? '#36383B')
+        .convertLinearToSRGB();
+      u.uHasInnerTop.value = 1.0;
+    };
 
     const syncLowerUniforms = (
       u: Record<string, THREE.IUniform>,
@@ -2884,7 +3190,7 @@ export const SpatialMirrorStage = forwardRef<
       u.uUseNativeAlpha.value = asset.hasNativeAlpha ? 1.0 : 0.0;
       (u.uHeadCurrAnchor.value as THREE.Vector4).set(
         asset.headAnchor.centerX,
-        asset.headAnchor.neckY,
+        asset.headAnchor.faceCenterY,
         asset.headAnchor.headHeight,
         asset.headAnchor.crownY,
       );
@@ -2896,7 +3202,6 @@ export const SpatialMirrorStage = forwardRef<
 
       if (!hasPreviousLook) {
         u.uTexPrev.value = asset.tex;
-        if (asset.maskTex) u.uMaskPrev.value = asset.maskTex;
         u.uUseNativeAlphaPrev.value = asset.hasNativeAlpha ? 1.0 : 0.0;
         (u.uHeadPrevAnchor.value as THREE.Vector4).copy(
           u.uHeadCurrAnchor.value as THREE.Vector4,
@@ -2904,6 +3209,7 @@ export const SpatialMirrorStage = forwardRef<
         (u.uHeadPrevSkin.value as THREE.Vector3).copy(
           u.uHeadCurrSkin.value as THREE.Vector3,
         );
+        u.uHasInnerTopPrev.value = 0.0;
         u.uHasLowerLayerPrev.value = 0.0;
         u.uHasShoesLayerPrev.value = 0.0;
         setBaselineA({
@@ -2941,7 +3247,11 @@ export const SpatialMirrorStage = forwardRef<
         u.uHasAngles.value = 0.0;
       }
 
-      // Keep lower-layer & shoes splice alignments synced with updated upper pose keypoints
+      // Keep inner-top, lower-layer & shoes splice alignments synced with updated upper pose keypoints
+      const cachedTop = activeTopUrl ? assetCacheRef.current.get(activeTopUrl) : null;
+      if (cachedTop) {
+        syncInnerTopUniforms(u, asset, cachedTop);
+      }
       const cachedLower = activeLowerUrl ? assetCacheRef.current.get(activeLowerUrl) : null;
       if (cachedLower) {
         syncLowerUniforms(u, asset.poseKeypoints, cachedLower.poseKeypoints);
@@ -2953,7 +3263,49 @@ export const SpatialMirrorStage = forwardRef<
       requestRenderRef.current();
     });
 
+    // Load & align independent Real-Photo Inner-Top cutout layer inside outerwear chest V-opening
+    const topWasCached = activeTopUrl ? assetCacheRef.current.has(activeTopUrl) : true;
+    if (activeTopUrl) {
+      loadMirrorAsset(activeTopUrl, (topLoaded) => {
+        if (cancelled) return;
+        const u = uniformsRef.current;
+        if (!u) return;
+        const cachedUpper = assetCacheRef.current.get(nextUrl);
+        if (cachedUpper) {
+          syncInnerTopUniforms(u, cachedUpper, topLoaded);
+        } else {
+          u.uTexInnerTop.value = topLoaded.tex;
+          (u.uInnerTopAlign.value as THREE.Vector4).set(
+            0.5,
+            topLoaded.headAnchor.centerX,
+            resolvedLook.topSpliceBottomY,
+            0.0,
+          );
+          (u.uInnerTopBounds.value as THREE.Vector4).set(
+            resolvedLook.topSpliceBottomY,
+            0.772,
+            resolvedLook.topSpliceTopHalfW,
+            resolvedLook.topSpliceBotHalfW,
+          );
+          (u.uInnerBaseTopCol.value as THREE.Color)
+            .set(resolvedLook.topBaseColor ?? '#EEECE7')
+            .convertLinearToSRGB();
+          (u.uInnerBaseOuterCol.value as THREE.Color)
+            .set(resolvedLook.topBaseOuterColor ?? '#36383B')
+            .convertLinearToSRGB();
+          u.uHasInnerTop.value = 1.0;
+        }
+        if (isNewComposite && !topWasCached) {
+          triggerCrossfadeVeil(u);
+        }
+        requestRenderRef.current();
+      });
+    } else {
+      uniforms.uHasInnerTop.value = 0.0;
+    }
+
     // Load & align independent Lower-Body cutout layer when mixing separates or outerwear+dress
+    const lowerWasCached = activeLowerUrl ? assetCacheRef.current.has(activeLowerUrl) : true;
     if (activeLowerUrl) {
       (uniforms.uSpliceParams.value as THREE.Vector4).set(
         resolvedLook.lowerSpliceY,
@@ -2981,6 +3333,9 @@ export const SpatialMirrorStage = forwardRef<
         if (cachedShoes) {
           syncShoesUniforms(u, cachedShoes, upperPose, lowerPose);
         }
+        if (isNewComposite && !lowerWasCached) {
+          triggerCrossfadeVeil(u);
+        }
         requestRenderRef.current();
       });
     } else {
@@ -2988,6 +3343,7 @@ export const SpatialMirrorStage = forwardRef<
     }
 
     // Load & align independent 3rd-Layer Real-Photo Shoes cutout strictly below ankle/cuff seam
+    const shoesWasCached = activeShoesUrl ? assetCacheRef.current.has(activeShoesUrl) : true;
     if (activeShoesUrl) {
       loadMirrorAsset(activeShoesUrl, (shoesLoaded) => {
         if (cancelled) return;
@@ -2999,6 +3355,9 @@ export const SpatialMirrorStage = forwardRef<
           ? (assetCacheRef.current.get(activeLowerUrl)?.poseKeypoints ?? null)
           : null;
         syncShoesUniforms(u, shoesLoaded, upperPose, lowerPose);
+        if (isNewComposite && !shoesWasCached) {
+          triggerCrossfadeVeil(u);
+        }
         requestRenderRef.current();
       });
     } else {
@@ -3186,18 +3545,6 @@ export const SpatialMirrorStage = forwardRef<
       uniforms.uHasSwatch.value = 0.0;
     }
 
-    if (resolvedLook.secondarySwatchDataUrl) {
-      loadSwatchTexture(resolvedLook.secondarySwatchDataUrl, (swatchTex2) => {
-        const u = uniformsRef.current;
-        if (!u) return;
-        u.uSwatchTex2.value = swatchTex2;
-        u.uHasSwatch2.value = 1.0;
-        requestRenderRef.current();
-      });
-    } else {
-      uniforms.uHasSwatch2.value = 0.0;
-    }
-
     requestRenderRef.current();
     return () => {
       cancelled = true;
@@ -3205,6 +3552,7 @@ export const SpatialMirrorStage = forwardRef<
   }, [
     resolvedLook,
     activePrimaryUrl,
+    activeTopUrl,
     activeLowerUrl,
     activeShoesUrl,
     activeCompositeKey,
@@ -3396,6 +3744,29 @@ export const SpatialMirrorStage = forwardRef<
       window.clearTimeout(prewarmTimer);
     };
   }, [activeSceneSpec]);
+
+  // Trigger brief editorial dressing whisper & affected callout pulse on wear / remove / swap
+  useEffect(() => {
+    if (!dressingEvent) return;
+    setActiveWhisper(dressingEvent);
+    if (whisperTimerRef.current) window.clearTimeout(whisperTimerRef.current);
+    whisperTimerRef.current = window.setTimeout(() => {
+      setActiveWhisper((curr) => (curr?.id === dressingEvent.id ? null : curr));
+    }, 1550);
+
+    if (dressingEvent.category) {
+      setPulsingCalloutCat(dressingEvent.category);
+      if (calloutPulseTimerRef.current) window.clearTimeout(calloutPulseTimerRef.current);
+      calloutPulseTimerRef.current = window.setTimeout(() => {
+        setPulsingCalloutCat(null);
+      }, 650);
+    }
+
+    return () => {
+      if (whisperTimerRef.current) window.clearTimeout(whisperTimerRef.current);
+      if (calloutPulseTimerRef.current) window.clearTimeout(calloutPulseTimerRef.current);
+    };
+  }, [dressingEvent]);
 
   // 5. Native Wheel Zoom & Keyboard Turntable Controls
   useEffect(() => {
@@ -3599,7 +3970,6 @@ export const SpatialMirrorStage = forwardRef<
     const u = uniformsRef.current;
     if (u) {
       u.uTexPrev.value = u.uTexCurr.value;
-      u.uMaskPrev.value = u.uMaskCurr.value;
       u.uUseNativeAlphaPrev.value = u.uUseNativeAlpha.value;
       (u.uHeadPrevAnchor.value as THREE.Vector4).copy(
         u.uHeadCurrAnchor.value as THREE.Vector4,
@@ -3607,6 +3977,12 @@ export const SpatialMirrorStage = forwardRef<
       (u.uHeadPrevSkin.value as THREE.Vector3).copy(
         u.uHeadCurrSkin.value as THREE.Vector3,
       );
+      u.uTexInnerTopPrev.value = u.uTexInnerTop.value;
+      u.uHasInnerTopPrev.value = u.uHasInnerTop.value;
+      (u.uInnerTopAlignPrev.value as THREE.Vector4).copy(u.uInnerTopAlign.value as THREE.Vector4);
+      (u.uInnerTopBoundsPrev.value as THREE.Vector4).copy(u.uInnerTopBounds.value as THREE.Vector4);
+      (u.uInnerBaseTopColPrev.value as THREE.Color).copy(u.uInnerBaseTopCol.value as THREE.Color);
+      (u.uInnerBaseOuterColPrev.value as THREE.Color).copy(u.uInnerBaseOuterCol.value as THREE.Color);
       u.uTexLowerPrev.value = u.uTexLower.value;
       u.uHasLowerLayerPrev.value = u.uHasLowerLayer.value;
       (u.uLowerAlignPrev.value as THREE.Vector4).copy(u.uLowerAlign.value as THREE.Vector4);
@@ -4264,29 +4640,31 @@ export const SpatialMirrorStage = forwardRef<
         </div>
       ) : (
         wornList.length > 0 &&
-        (resolvedLook.lowerAsset ||
+        (resolvedLook.topAsset ||
+          resolvedLook.lowerAsset ||
           resolvedLook.shoesAsset ||
           resolvedLook.tintGarmentName ||
           resolvedLook.secondaryGarmentName) && (() => {
-          const upperGarment = wornList.find(
-            (g) => g.category === 'outerwear' || g.category === 'top' || g.category === 'dress',
-          );
+          const outerGarment = wornList.find((g) => g.category === 'outerwear');
+          const topGarment = wornList.find((g) => g.category === 'top');
+          const upperGarment = outerGarment ?? topGarment ?? wornList.find((g) => g.category === 'dress');
           const lowerGarment = wornList.find(
             (g) => g.category === 'bottom' || g.category === 'dress',
           );
           const shoesGarment = wornList.find((g) => g.category === 'shoes');
 
-          // Always match swatch circles strictly to the active badge mode (never leaking an unrelated light inner-top dot!)
+          const activePhotoLayers =
+            1 +
+            (resolvedLook.topAsset ? 1 : 0) +
+            (resolvedLook.lowerAsset ? 1 : 0) +
+            (resolvedLook.shoesAsset ? 1 : 0);
+
           const badgeSwatches: string[] = [];
-          if (resolvedLook.lowerAsset && resolvedLook.shoesAsset) {
+          if (activePhotoLayers > 1) {
             if (upperGarment) badgeSwatches.push(upperGarment.primaryColor);
-            if (lowerGarment) badgeSwatches.push(lowerGarment.primaryColor);
-            if (shoesGarment) badgeSwatches.push(shoesGarment.primaryColor);
-          } else if (resolvedLook.lowerAsset) {
-            if (upperGarment) badgeSwatches.push(upperGarment.primaryColor);
-            if (lowerGarment) badgeSwatches.push(lowerGarment.primaryColor);
-          } else if (resolvedLook.shoesAsset) {
-            badgeSwatches.push(shoesGarment?.primaryColor ?? '#1C1C1F');
+            if (resolvedLook.topAsset && topGarment) badgeSwatches.push(topGarment.primaryColor);
+            if (resolvedLook.lowerAsset && lowerGarment) badgeSwatches.push(lowerGarment.primaryColor);
+            if (resolvedLook.shoesAsset && shoesGarment) badgeSwatches.push(shoesGarment.primaryColor);
           } else {
             if (resolvedLook.tintGarmentName) {
               badgeSwatches.push(resolvedLook.tintColor ?? '#5B252C');
@@ -4295,6 +4673,39 @@ export const SpatialMirrorStage = forwardRef<
               badgeSwatches.push(resolvedLook.secondaryTintColor ?? '#C6BDAE');
             }
           }
+
+          const layerTitle =
+            activePhotoLayers >= 4
+              ? '四层独立实拍拼合'
+              : activePhotoLayers === 3
+                ? '三层独立实拍拼合'
+                : resolvedLook.topAsset
+                  ? resolvedLook.isTopRemovedUnderOuterwear
+                    ? '内搭已脱下 · 极简打底'
+                    : '内外叠穿实拍拼合'
+                  : resolvedLook.lowerAsset
+                    ? '上下装独立实拍拼合'
+                    : resolvedLook.shoesAsset
+                      ? '鞋履独立实拍拼合'
+                      : resolvedLook.tintGarmentName && resolvedLook.secondaryGarmentName
+                        ? '双区实时织物贴合'
+                        : '实时织物贴合';
+
+          const layerSubtitle =
+            activePhotoLayers > 1
+              ? [
+                  outerGarment?.name ?? topGarment?.name,
+                  resolvedLook.topAsset
+                    ? (topGarment?.name ?? '极简内搭')
+                    : null,
+                  resolvedLook.lowerAsset ? lowerGarment?.name : null,
+                  resolvedLook.shoesAsset ? shoesGarment?.name : null,
+                ]
+                  .filter(Boolean)
+                  .join(' × ')
+              : [resolvedLook.tintGarmentName, resolvedLook.secondaryGarmentName]
+                  .filter(Boolean)
+                  .join(' + ');
 
           return (
             <div
@@ -4305,7 +4716,7 @@ export const SpatialMirrorStage = forwardRef<
               }`}
             >
               <div className="flex items-center -space-x-1.5 shrink-0">
-                {badgeSwatches.map((hex, idx) => (
+                {badgeSwatches.slice(0, 4).map((hex, idx) => (
                   <span
                     key={`${hex}-${idx}`}
                     className="w-4 h-4 rounded-full border border-black/25 shadow-xs"
@@ -4314,32 +4725,8 @@ export const SpatialMirrorStage = forwardRef<
                 ))}
               </div>
               <div className="text-left min-w-0">
-                <p className="text-[11px] font-medium truncate">
-                  {resolvedLook.lowerAsset && resolvedLook.shoesAsset
-                    ? '三层独立实拍拼合'
-                    : resolvedLook.lowerAsset
-                      ? '上下装独立实拍拼合'
-                      : resolvedLook.shoesAsset
-                        ? '鞋履独立实拍拼合'
-                        : resolvedLook.tintGarmentName && resolvedLook.secondaryGarmentName
-                          ? '双区实时织物贴合'
-                          : '实时织物贴合'}
-                </p>
-                <p className="text-[11px] opacity-75 max-w-[196px] truncate">
-                  {resolvedLook.lowerAsset
-                    ? [
-                        wornList.find((g) => g.category === 'outerwear')?.name ??
-                          wornList.find((g) => g.category === 'top')?.name,
-                        wornList.find((g) => g.category === 'bottom' || g.category === 'dress')?.name,
-                      ]
-                        .filter(Boolean)
-                        .join(' × ')
-                    : resolvedLook.shoesAsset
-                      ? shoesGarment?.name ?? '独立鞋履实拍'
-                      : [resolvedLook.tintGarmentName, resolvedLook.secondaryGarmentName]
-                          .filter(Boolean)
-                          .join(' + ')}
-                </p>
+                <p className="text-[11px] font-medium truncate">{layerTitle}</p>
+                <p className="text-[11px] opacity-75 max-w-[196px] truncate">{layerSubtitle}</p>
               </div>
             </div>
           );
@@ -4475,16 +4862,80 @@ export const SpatialMirrorStage = forwardRef<
         </div>
       )}
 
+      {/* Editorial Dressing Transition Whisper (spring-animated 1.5s micro-cue on wear / remove / top-bottom swap) */}
+      <AnimatePresence mode="wait">
+        {activeWhisper && !splitMode && !activeCalloutGarment && (
+          <motion.div
+            key={activeWhisper.id}
+            role="status"
+            aria-live="polite"
+            data-testid="dressing-transition-whisper"
+            initial={
+              prefersReducedMotion
+                ? { opacity: 1 }
+                : { opacity: 0, y: -10, scale: 0.94 }
+            }
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={
+              prefersReducedMotion
+                ? { opacity: 0, transition: { duration: 0.01 } }
+                : { opacity: 0, y: -6, scale: 0.96, transition: { duration: 0.16 } }
+            }
+            transition={toMotionSpring(ATELIER_SPRINGS.microTactile, prefersReducedMotion)}
+            className={`pointer-events-none absolute top-[54px] left-1/2 -translate-x-1/2 z-20 max-w-[min(360px,calc(100%-2rem))] px-3.5 py-2 rounded-lg border overflow-hidden shadow-sm ${
+              isDarkStage
+                ? 'bg-[#17181E]/94 border-white/16 text-[#F4F4F2]'
+                : 'bg-[#FAF9F6]/96 border-[#DCD8CE] text-[#161618]'
+            }`}
+          >
+            <div className="flex items-center gap-2 text-[11px] whitespace-nowrap">
+              {activeWhisper.focusGarment && (
+                <span
+                  aria-hidden="true"
+                  className="w-2.5 h-2.5 rounded-full border border-black/20 shrink-0"
+                  style={{ backgroundColor: activeWhisper.focusGarment.primaryColor }}
+                />
+              )}
+              <span className="font-semibold text-[#8A6D3B] shrink-0">
+                {activeWhisper.actionLabel}
+              </span>
+              {activeWhisper.focusGarment && (
+                <>
+                  <span aria-hidden="true" className="opacity-35">
+                    ·
+                  </span>
+                  <span className="font-medium truncate max-w-[150px]">
+                    {activeWhisper.focusGarment.name}
+                  </span>
+                </>
+              )}
+              {activeWhisper.kind === 'swap' &&
+                activeWhisper.replacedGarment &&
+                activeWhisper.replacedGarment.id !== activeWhisper.focusGarment?.id && (
+                  <span className="text-[10px] opacity-55 truncate max-w-[100px] hidden sm:inline">
+                    ← {activeWhisper.replacedGarment.name}
+                  </span>
+                )}
+            </div>
+            <div
+              aria-hidden="true"
+              className="atelier-whisper-bar absolute bottom-0 left-0 right-0 h-[2px] origin-left bg-[#A68B5B]/75"
+            />
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* P1-1: Interactive Editorial Garment Callout Pins on Left/Right Margins (Click to Swap or Remove In-Place) */}
       {showCallouts && !showRuler && !rulerFlash && !splitMode && !loupeEnabled && hudView.zoom <= 1.12 && Math.abs(hudView.panX) < 0.08 && (
         <div className="hidden xl:block pointer-events-none absolute inset-0 z-15">
           {calloutAnchors.map(({ garment, topPct, side }) => {
             const isSelected = activeCalloutCat === garment.category;
+            const isPulsing = pulsingCalloutCat === garment.category;
             return (
               <div
                 key={garment.id}
                 style={{ top: topPct }}
-                className={`absolute flex items-center gap-2 pointer-events-auto ${
+                className={`atelier-callout-enter absolute flex items-center gap-2 pointer-events-auto ${
                   side === 'left' ? 'left-5' : 'right-5 flex-row-reverse text-right'
                 }`}
               >
@@ -4497,8 +4948,10 @@ export const SpatialMirrorStage = forwardRef<
                   }
                   aria-expanded={isSelected}
                   aria-label={`更换或脱下${garment.name}`}
-                  className={`group px-3 py-1.5 rounded-md border text-left transition-colors cursor-pointer ${
+                  className={`group px-3 py-1.5 rounded-md border text-left transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] hover:-translate-y-0.5 active:scale-[0.98] cursor-pointer ${
                     side === 'right' ? 'text-right' : 'text-left'
+                  } ${
+                    isPulsing ? 'atelier-slot-settle border-[#A68B5B]' : ''
                   } ${
                     isSelected
                       ? isDarkStage
@@ -4516,7 +4969,7 @@ export const SpatialMirrorStage = forwardRef<
                   >
                     <span
                       aria-hidden="true"
-                      className="w-2.5 h-2.5 rounded-full border border-black/20 shrink-0"
+                      className="w-2.5 h-2.5 rounded-full border border-black/20 shrink-0 transition-transform duration-200 group-hover:scale-110"
                       style={{ backgroundColor: garment.primaryColor }}
                     />
                     <p className="text-[11px] font-medium max-w-[144px] truncate">
@@ -4534,9 +4987,9 @@ export const SpatialMirrorStage = forwardRef<
                 </button>
                 <span
                   aria-hidden="true"
-                  className={`w-7 h-px ${
-                    isSelected
-                      ? 'bg-[#A68B5B]'
+                  className={`w-7 h-px transition-all duration-200 ${
+                    isSelected || isPulsing
+                      ? 'bg-[#A68B5B] w-9'
                       : isDarkStage
                         ? 'bg-white/25'
                         : 'bg-[#18181B]/25'
@@ -4582,18 +5035,32 @@ export const SpatialMirrorStage = forwardRef<
         </div>
       )}
 
-      {/* P1-1: Anchored Inline Swap / Remove Popover */}
-      {activeCalloutGarment && onToggleGarment && !splitMode && (
-        <div
-          data-callout-popover="true"
-          role="dialog"
-          aria-label={`更换${CATEGORY_LABELS[activeCalloutGarment.category]}`}
-          className={`absolute left-1/2 -translate-x-1/2 top-24 xl:top-20 z-30 w-[min(320px,calc(100%-2rem))] rounded-xl border shadow-xl p-3.5 ${
-            isDarkStage
-              ? 'bg-[#191A21] border-white/16 text-[#F4F4F2]'
-              : 'bg-[#FAF9F6] border-[#D8D4CA] text-[#161618]'
-          }`}
-        >
+      {/* P1-1: Anchored Inline Swap / Remove Popover (spring-driven entry/exit) */}
+      <AnimatePresence>
+        {activeCalloutGarment && onToggleGarment && !splitMode && (
+          <motion.div
+            key={`callout-pop-${activeCalloutGarment.category}`}
+            data-callout-popover="true"
+            role="dialog"
+            aria-label={`更换${CATEGORY_LABELS[activeCalloutGarment.category]}`}
+            initial={
+              prefersReducedMotion
+                ? { opacity: 1 }
+                : { opacity: 0, y: -10, scale: 0.95 }
+            }
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={
+              prefersReducedMotion
+                ? { opacity: 0, transition: { duration: 0.01 } }
+                : { opacity: 0, y: -6, scale: 0.96, transition: { duration: 0.14 } }
+            }
+            transition={toMotionSpring(ATELIER_SPRINGS.microTactile, prefersReducedMotion)}
+            className={`absolute left-1/2 -translate-x-1/2 top-24 xl:top-20 z-30 w-[min(320px,calc(100%-2rem))] rounded-xl border shadow-xl p-3.5 ${
+              isDarkStage
+                ? 'bg-[#191A21] border-white/16 text-[#F4F4F2]'
+                : 'bg-[#FAF9F6] border-[#D8D4CA] text-[#161618]'
+            }`}
+          >
           <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-current/10">
             <div className="min-w-0">
               <p className="text-[10px] uppercase tracking-wider opacity-60">
@@ -4610,7 +5077,7 @@ export const SpatialMirrorStage = forwardRef<
                   onToggleGarment(activeCalloutGarment);
                   setActiveCalloutCat(null);
                 }}
-                className={`px-2 py-1 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
+                className={`px-2 py-1 rounded text-[11px] font-medium border transition-all active:scale-95 cursor-pointer ${
                   isDarkStage
                     ? 'border-white/20 text-[#E5C996] hover:bg-white/10'
                     : 'border-[#D4CFC4] text-[#7A352E] hover:bg-[#F6E9E7]'
@@ -4643,7 +5110,7 @@ export const SpatialMirrorStage = forwardRef<
                     onToggleGarment(alt);
                     setActiveCalloutCat(null);
                   }}
-                  className={`w-full flex items-center gap-2.5 p-1.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                  className={`group w-full flex items-center gap-2.5 p-1.5 rounded-lg border text-left transition-all duration-150 active:scale-[0.98] cursor-pointer ${
                     isDarkStage
                       ? 'border-white/10 hover:border-[#C7A76C] hover:bg-white/6'
                       : 'border-[#E6E3DB] bg-white hover:border-[#18181B]'
@@ -4651,7 +5118,7 @@ export const SpatialMirrorStage = forwardRef<
                 >
                   <GarmentVisual
                     garment={alt}
-                    className="w-9 h-11 rounded shrink-0 border border-black/10"
+                    className="w-9 h-11 rounded shrink-0 border border-black/10 transition-transform duration-200 group-hover:scale-105"
                   />
                   <div className="min-w-0 flex-1">
                     <p className="text-xs font-medium truncate">{alt.name}</p>
@@ -4660,13 +5127,14 @@ export const SpatialMirrorStage = forwardRef<
                       {alt.status === 'laundry' ? ' · 待洗' : ''}
                     </p>
                   </div>
-                  <RefreshCw className="w-3.5 h-3.5 opacity-55 shrink-0 mr-1" />
+                  <RefreshCw className="w-3.5 h-3.5 opacity-55 shrink-0 mr-1 transition-transform duration-200 group-hover:rotate-90 group-hover:opacity-100" />
                 </button>
               ))
             )}
           </div>
-        </div>
-      )}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* P1-2: Proactive A/B Split Comparison HUD + Drag Handle */}
       {splitMode && (
@@ -4910,7 +5378,7 @@ export const SpatialMirrorStage = forwardRef<
             ) : (
               <div className="flex items-center gap-2 whitespace-nowrap">
                 <span className="opacity-75">
-                  {resolvedLook.lowerAsset || resolvedLook.shoesAsset
+                  {resolvedLook.topAsset || resolvedLook.lowerAsset || resolvedLook.shoesAsset
                     ? '多图层独立拼合实拍（拖动可调光影）'
                     : '当前为单视角正面实拍（拖动可调光影）'}
                 </span>

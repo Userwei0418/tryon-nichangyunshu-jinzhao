@@ -3466,6 +3466,20 @@ export type GarmentTintZone = 'none' | 'outerwear' | 'top' | 'bottom' | 'dress';
 
 export interface ResolvedMirrorVisual {
   asset: MirrorLookAsset;
+  /** Optional independent real-photo inner-top cutout composited cleanly inside outerwear V-openings */
+  topAsset: MirrorLookAsset | null;
+  /** True when user explicitly removed inner top while wearing outerwear (renders sleek collarless base) */
+  isTopRemovedUnderOuterwear: boolean;
+  /** WebGL UV Y lower boundary (waist/button point) for inner-top V-opening compositing */
+  topSpliceBottomY: number;
+  /** Max horizontal corridor half-width near collar for inner-top compositing */
+  topSpliceTopHalfW: number;
+  /** Max horizontal corridor half-width near waist/button for inner-top compositing */
+  topSpliceBotHalfW: number;
+  /** Base photo's photographed inner-top RGB hex for sub-pixel lapel/top separation */
+  topBaseColor: string | null;
+  /** Base photo's photographed outerwear lapel RGB hex for sub-pixel lapel/top separation */
+  topBaseOuterColor: string | null;
   /** Optional independent lower-body studio photo (bottom or dress skirt) composited cleanly below the upper hem */
   lowerAsset: MirrorLookAsset | null;
   /** WebGL UV Y-height (0=bottom, 1=top) where the upper garment hem meets the lower garment */
@@ -3605,6 +3619,52 @@ const PER_LOOK_SPLICE_GEOMETRY: Record<string, LookSpliceGeometry> = {
   'hs-indigo-qizhuang-look': { hemY: 0.560, waistY: 0.560, sleeveDrop: 0.0,   openTopW: 0.0,   openBotW: 0.0,   openBiasX:  0.0,   clearY: 0.720 },
 };
 
+/** Exact real-photo studio donor look for each inner top when layered under open outerwear */
+const INNER_TOP_DONOR_BY_ID: Record<string, string> = {
+  'champagne-silk-blouse': 'blouse-skirt',
+  'ivory-merino-knit': 'ivory-denim',
+  'crisp-poplin-shirt': 'blazer-denim',
+  'oat-cable-sweater': 'oat-cable-skirt',
+  'cocoa-merino-polo': 'cocoa-caramel-skirt',
+  'hs-pankou-top': 'pankou-denim',
+  'hs-jade-pankou-top': 'hs-jade-cinnabar-mamian',
+  'ivory-silk-camisole': 'hs-lotus-beizi-look',
+};
+
+/** Outerwear IDs that button up tightly to the collar with no visible chest V-opening */
+const NO_INNER_OPENING_OUTERWEAR = new Set([
+  'hs-songbrocade-coat',
+  'hs-gold-ao',
+  'hs-celadon-jacket',
+  'hs-ink-cape',
+  'dove-cashmere-cape',
+]);
+
+/** Per-outerwear chest V-opening bounds (bottomY, topHalfW, botHalfW) for real-photo inner-top compositing */
+const PER_LOOK_INNER_TOP_BOUNDS: Record<
+  string,
+  { bottomY: number; topHalfW: number; botHalfW: number }
+> = {
+  'blazer-denim':            { bottomY: 0.576, topHalfW: 0.056, botHalfW: 0.044 },
+  'blazer-skirt':            { bottomY: 0.576, topHalfW: 0.056, botHalfW: 0.044 },
+  'blazer-mamian':           { bottomY: 0.576, topHalfW: 0.056, botHalfW: 0.044 },
+  'mocha-suit-set':          { bottomY: 0.592, topHalfW: 0.062, botHalfW: 0.052 },
+  'camel-denim':             { bottomY: 0.584, topHalfW: 0.060, botHalfW: 0.048 },
+  'camel-skirt':             { bottomY: 0.584, topHalfW: 0.060, botHalfW: 0.048 },
+  'burgundy-trousers':       { bottomY: 0.590, topHalfW: 0.060, botHalfW: 0.048 },
+  'navy-trench-trousers':    { bottomY: 0.590, topHalfW: 0.056, botHalfW: 0.046 },
+  'sage-trench-denim':       { bottomY: 0.584, topHalfW: 0.054, botHalfW: 0.044 },
+  'jacket-trousers':         { bottomY: 0.552, topHalfW: 0.052, botHalfW: 0.040 },
+  'tweed-denim':             { bottomY: 0.544, topHalfW: 0.050, botHalfW: 0.038 },
+  'cream-shearling-denim':   { bottomY: 0.548, topHalfW: 0.050, botHalfW: 0.038 },
+  'cardigan-denim':          { bottomY: 0.574, topHalfW: 0.054, botHalfW: 0.040 },
+  'ivory-linen-suit':        { bottomY: 0.608, topHalfW: 0.052, botHalfW: 0.032 },
+  'plum-velvet-couture':     { bottomY: 0.635, topHalfW: 0.048, botHalfW: 0.026 },
+  'olive-safari-trousers':   { bottomY: 0.630, topHalfW: 0.048, botHalfW: 0.030 },
+  'hs-xiangyunsha-trousers': { bottomY: 0.600, topHalfW: 0.044, botHalfW: 0.036 },
+  'hs-lotus-beizi-look':     { bottomY: 0.562, topHalfW: 0.060, botHalfW: 0.054 },
+};
+
 export function getOuterwearSpliceProfile(outerwearId: string | null): {
   hemY: number;
   sleeveDrop: number;
@@ -3679,11 +3739,10 @@ function isSkirtGarmentId(bottomId: string | null): boolean {
 
 /**
  * Deterministically selects an independent Upper-Body photographic look (`asset`),
- * pairs it with an independent Lower-Body photographic look (`lowerAsset`) whenever the
- * chosen bottom or layered dress differs from `asset`, AND pairs an independent 3rd-layer
- * `shoesAsset` whenever the chosen footwear differs from the active lower look.
- * Switching any single slot (outerwear, top, bottom, dress, or shoes) therefore updates
- * that exact garment without unexpectedly replacing untouched layers.
+ * pairs it with an independent real-photo Inner-Top layer (`topAsset`) inside outerwear V-openings,
+ * an independent Lower-Body photographic look (`lowerAsset`) whenever the chosen bottom or layered
+ * dress differs from `asset`, AND an independent 4th-layer `shoesAsset` whenever footwear differs.
+ * Switching or removing any single slot therefore updates that exact garment photographically.
  */
 export function resolveMirrorLook(
   outfit: OutfitSelection,
@@ -3853,11 +3912,49 @@ export function resolveMirrorLook(
     }
   }
 
+  // Step 1.5: Independently resolve a real-photo Inner-Top layer (`topAsset`) inside outerwear V-openings
+  // whenever the user wears a different inner top than `bestAsset.topId` (e.g. silk pussy-bow blouse,
+  // cable-knit sweater, cocoa polo, pankou top) OR explicitly removes the inner top (`worn.top === null`).
+  let topAsset: MirrorLookAsset | null = null;
+  let isTopRemovedUnderOuterwear = false;
+  const innerBounds = PER_LOOK_INNER_TOP_BOUNDS[bestAsset.id] ?? {
+    bottomY: getLookSpliceGeometry(bestAsset).waistY,
+    topHalfW: 0.054,
+    botHalfW: 0.042,
+  };
+  const canSpliceInnerTop =
+    Boolean(outfit.outerwearId) &&
+    !outfit.dressId &&
+    Boolean(bestAsset.outerwearId) &&
+    !NO_INNER_OPENING_OUTERWEAR.has(bestAsset.outerwearId ?? '') &&
+    Boolean(bestAsset.sourceColors.top) &&
+    Boolean(bestAsset.sourceColors.outerwear) &&
+    bestAsset.outerwearId !== 'hs-velvet-vest'; // sleeveless vest exposes full top sleeves
+
+  if (canSpliceInnerTop) {
+    if (worn.top && worn.top.id !== bestAsset.topId) {
+      const donorId = INNER_TOP_DONOR_BY_ID[worn.top.id];
+      const donor = donorId ? MIRROR_LOOK_ASSETS.find((a) => a.id === donorId) ?? null : null;
+      if (donor && donor.id !== bestAsset.id) {
+        topAsset = donor;
+      }
+    } else if (!worn.top && bestAsset.topId !== null) {
+      // User clicked 脱下 on the inner top while keeping blazer/coat ON:
+      // composite clean collarless obsidian slip neckline so the white shirt/turtleneck visibly disappears!
+      const minimalBase = MIRROR_LOOK_ASSETS.find((a) => a.id === 'black-dress') ?? null;
+      if (minimalBase && minimalBase.id !== bestAsset.id) {
+        topAsset = minimalBase;
+        isTopRemovedUnderOuterwear = true;
+      }
+    }
+  }
+
   // Step 2: Independently resolve a Lower-Body photographic layer whenever:
   // (a) the user wears separates and their chosen bottom differs from `bestAsset.bottomId`, OR
   // (b) the user layers outerwear over a dress and `bestAsset.dressId !== outfit.dressId`.
   const upperGeom = getLookSpliceGeometry(bestAsset);
   let lowerAsset: MirrorLookAsset | null = null;
+  let lowerUsedOpenCorridor = false;
   let effectiveSpliceY = upperGeom.hemY;
   let effectiveCenterOpenWidth = upperGeom.openBotW;
   let effectiveOpenTopWidth = upperGeom.openTopW;
@@ -3880,19 +3977,32 @@ export function resolveMirrorLook(
     }
   } else if (!outfit.dressId && worn.bottom && worn.bottom.id !== bestAsset.bottomId) {
     const wantsHuashangBottom = worn.bottom.sourceModule === 'huashang';
-    // CRITICAL: When upper outerwear has an open front (coats & open blazers), the lower garment is visible
-    // all the way up to the WAIST! Therefore, lower donors MUST be waist-clear (>= 0.520) — NEVER another
-    // long coat or closed blazer whose jacket hem would stick out inside the coat opening!
-    const requiredClearY =
-      upperGeom.openBotW > 0.005 ? 0.520 : Math.min(0.520, upperGeom.hemY - 0.015);
+    // Geometric clearance predicate:
+    // A lower donor is safe iff ZERO of its own jacket/coat pokes out below `upperGeom.hemY`
+    // AND (if `bestAsset` has an open front corridor) the donor is either waist-clear (>= 0.520)
+    // OR has its own matching open front corridor covering `upperGeom`'s opening (e.g. mocha-suit-set under charcoal blazer!).
     let bestLower: MirrorLookAsset | null = null;
     let bestLowerScore = -1_000;
+    let bestLowerUsedCorridor = false;
 
     for (const candidate of MIRROR_LOOK_ASSETS) {
       if (candidate.dressId || !candidate.bottomId) continue;
 
       const candGeom = getLookSpliceGeometry(candidate);
-      if (candGeom.clearY < requiredClearY) continue;
+      const isWaistClear = candGeom.clearY >= 0.520;
+      const donorHemCoversUpper = candGeom.hemY >= upperGeom.hemY - 0.012;
+      const donorCorridorMatches =
+        donorHemCoversUpper &&
+        candGeom.openBotW >= upperGeom.openBotW - 0.006 &&
+        candGeom.openTopW >= upperGeom.openTopW - 0.008 &&
+        candGeom.waistY >= upperGeom.waistY - 0.012;
+
+      const passesClearance =
+        upperGeom.openBotW > 0.005
+          ? isWaistClear || donorCorridorMatches
+          : candGeom.clearY >= Math.min(0.520, upperGeom.hemY - 0.015);
+
+      if (!passesClearance) continue;
 
       let lScore = 0;
       const candIsHuashangBottom = candidate.bottomId.startsWith('hs-');
@@ -3907,6 +4017,11 @@ export function resolveMirrorLook(
         const candIsSkirt = isSkirtGarmentId(candidate.bottomId);
         if (wantsSkirt === candIsSkirt) {
           lScore += 42;
+          if (!wantsSkirt) {
+            const wantsDenim = worn.bottom.fabric === 'denim';
+            const candIsDenim = candidate.bottomId === 'indigo-wide-denim';
+            lScore += wantsDenim === candIsDenim ? 26 : -32;
+          }
         } else {
           lScore -= 120;
         }
@@ -3928,10 +4043,11 @@ export function resolveMirrorLook(
       if (!candidate.outerwearId) lScore += 28;
       else if (CROPPED_OUTERWEAR_IDS.has(candidate.outerwearId)) lScore += 14;
 
-      // Prefer higher waist clearance & neutral-sleeve donors (e.g. velvet-vest-trousers over dark leather jacket-trousers)
+      // Prefer higher waist clearance & sleeveless clean-hip donors (velvet-vest-trousers over dark leather jacket-trousers)
       if (candGeom.clearY >= 0.585) lScore += 14;
       else if (candGeom.clearY >= 0.538) lScore += 8;
-      if (candidate.id === 'jacket-trousers') lScore -= 14;
+      if (candidate.id === 'velvet-vest-trousers') lScore += 16;
+      if (candidate.id === 'jacket-trousers') lScore -= 24;
 
       // Tie-break by matching shoes so even the footwear aligns whenever possible
       if (outfit.shoesId && candidate.shoesId === outfit.shoesId) {
@@ -3941,17 +4057,27 @@ export function resolveMirrorLook(
       if (lScore > bestLowerScore) {
         bestLowerScore = lScore;
         bestLower = candidate;
+        bestLowerUsedCorridor = !isWaistClear && donorCorridorMatches;
       }
     }
 
-    // Activate lower photo splice when we found a clean exact bottom match OR a clean
-    // silhouette-matched donor (e.g. switching from trousers to skirt or custom skirt!)
+    // Activate lower photo splice when we found:
+    // (1) a clean exact bottom match (including mocha-suit-set under blazers, linen/obsidian under closed blazers),
+    // (2) a silhouette-matched donor (switching trousers <-> skirt), OR
+    // (3) replacing dark indigo jeans with neutral tailored wool trousers (`velvet-vest-trousers`) when wearing
+    //     non-denim tailored trousers so wool/linen trousers NEVER inherit denim texture or dark-denim recolor artifacts!
     if (bestLower && bestLowerScore >= 50) {
       const exactBottomMatch = bestLower.bottomId === worn.bottom.id;
       const fixesSilhouetteMismatch =
         isSkirtGarmentId(bestAsset.bottomId) !== (worn.bottom.silhouette === 'skirt');
-      if (exactBottomMatch || fixesSilhouetteMismatch) {
+      const replacesDenimWithTailoredTrousers =
+        bestAsset.bottomId === 'indigo-wide-denim' &&
+        worn.bottom.fabric !== 'denim' &&
+        worn.bottom.silhouette !== 'skirt' &&
+        bestLower.bottomId === 'oat-tailored-trousers';
+      if (exactBottomMatch || fixesSilhouetteMismatch || replacesDenimWithTailoredTrousers) {
         lowerAsset = bestLower;
+        lowerUsedOpenCorridor = bestLowerUsedCorridor;
       }
     }
   }
@@ -4028,7 +4154,8 @@ export function resolveMirrorLook(
   }
 
   // Step 3: Collect up to two simultaneous unmatched garments for live WebGL fabric transfer.
-  // When `lowerAsset` already supplies the exact photographed bottom or dress, no recolor is needed!
+  // When `topAsset` or `lowerAsset` already supplies the exact photographed top, bottom, or dress,
+  // zero recoloring is needed!
   const mismatches: Array<{
     zone: GarmentTintZone;
     garment: Garment;
@@ -4068,7 +4195,12 @@ export function resolveMirrorLook(
     });
   }
 
-  if (worn.top && worn.top.id !== bestAsset.topId && bestAsset.sourceColors.top) {
+  if (
+    !topAsset &&
+    worn.top &&
+    worn.top.id !== bestAsset.topId &&
+    bestAsset.sourceColors.top
+  ) {
     mismatches.push({
       zone: 'top',
       garment: worn.top,
@@ -4079,10 +4211,22 @@ export function resolveMirrorLook(
   const primary = mismatches[0] ?? null;
   const secondary = mismatches[1] ?? null;
 
-  const lowerDonorClearY = lowerAsset ? getLookSpliceGeometry(lowerAsset).clearY : 0.56;
+  const lowerGeom = lowerAsset ? getLookSpliceGeometry(lowerAsset) : null;
+  const lowerDonorClearY = lowerGeom
+    ? lowerUsedOpenCorridor
+      ? Math.max(lowerGeom.clearY, lowerGeom.waistY)
+      : lowerGeom.clearY
+    : 0.56;
 
   return {
     asset: bestAsset,
+    topAsset,
+    isTopRemovedUnderOuterwear,
+    topSpliceBottomY: innerBounds.bottomY,
+    topSpliceTopHalfW: innerBounds.topHalfW,
+    topSpliceBotHalfW: innerBounds.botHalfW,
+    topBaseColor: bestAsset.sourceColors.top ?? null,
+    topBaseOuterColor: bestAsset.sourceColors.outerwear ?? null,
     lowerAsset,
     lowerSpliceY: effectiveSpliceY,
     lowerSleeveDrop: upperGeom.sleeveDrop,

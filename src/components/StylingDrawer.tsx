@@ -1,5 +1,7 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
+  ArrowLeftRight,
   Camera,
   Check,
   ChevronDown,
@@ -50,6 +52,11 @@ import {
   type SizeCode,
 } from '../utils/bodyFitEngine';
 import { resolveStudioCutoutUrl } from '../utils/cutoutResolver';
+import {
+  predictGarmentClickAction,
+  type DressingTransitionEvent,
+} from '../utils/dressingTransition';
+import { ATELIER_SPRINGS, toMotionSpring } from '../utils/springPhysics';
 import { GarmentVisual } from './GarmentVisual';
 
 type DrawerTab = 'rack' | 'self' | 'outfit';
@@ -60,6 +67,7 @@ interface StylingDrawerProps {
   wornList: Garment[];
   profile: VirtualSelfProfile;
   lightingMood: LightingMoodId;
+  dressingEvent?: DressingTransitionEvent | null;
   onToggleGarment: (garment: Garment) => void;
   onApplyOutfit: (nextOutfit: OutfitSelection) => void;
   onClearOutfit: () => void;
@@ -84,6 +92,7 @@ export function StylingDrawer({
   wornList,
   profile,
   lightingMood,
+  dressingEvent = null,
   onToggleGarment,
   onApplyOutfit,
   onClearOutfit,
@@ -94,6 +103,7 @@ export function StylingDrawer({
   onCaptureLook,
   onAdoptForToday,
 }: StylingDrawerProps) {
+  const prefersReducedMotion = Boolean(useReducedMotion());
   const [activeTab, setActiveTab] = useState<DrawerTab>('rack');
   const [categoryFilter, setCategoryFilter] = useState<GarmentCategory | 'all'>('all');
   const [rackQuery, setRackQuery] = useState('');
@@ -113,7 +123,25 @@ export function StylingDrawer({
   const [fitPreference, setFitPreference] = useState<FitPreference>('standard');
   const [presetTheme, setPresetTheme] = useState<'all' | 'multi-angle' | CuratedLookTheme>('all');
   const [showAllPresets, setShowAllPresets] = useState(false);
+  const [recentFx, setRecentFx] = useState<{
+    eventId: number;
+    addedIds: Set<string>;
+    removedIds: Set<string>;
+  } | null>(null);
   const portraitInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!dressingEvent) return;
+    setRecentFx({
+      eventId: dressingEvent.id,
+      addedIds: new Set(dressingEvent.added.map((g) => g.id)),
+      removedIds: new Set(dressingEvent.removed.map((g) => g.id)),
+    });
+    const timer = window.setTimeout(() => {
+      setRecentFx((curr) => (curr?.eventId === dressingEvent.id ? null : curr));
+    }, 560);
+    return () => window.clearTimeout(timer);
+  }, [dressingEvent]);
 
   const outfitKey = `${outfit.outerwearId ?? '-'}|${outfit.topId ?? '-'}|${outfit.bottomId ?? '-'}|${outfit.dressId ?? '-'}|${outfit.shoesId ?? '-'}`;
 
@@ -231,24 +259,45 @@ export function StylingDrawer({
             [
               ['rack', '衣橱选穿'],
               ['self', '虚拟分身'],
-              ['outfit', `当前穿搭 (${wornList.length})`],
+              ['outfit', '当前穿搭'],
             ] as Array<[DrawerTab, string]>
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === id}
-              onClick={() => setActiveTab(id)}
-              className={`px-2 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === id
-                  ? 'bg-white text-[#161618] shadow-xs'
-                  : 'text-[#5D5B55] hover:text-[#161618]'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+          ).map(([id, label]) => {
+            const isActive = activeTab === id;
+            return (
+              <motion.button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                whileTap={prefersReducedMotion ? undefined : { scale: 0.97 }}
+                transition={toMotionSpring(ATELIER_SPRINGS.microTactile, prefersReducedMotion)}
+                onClick={() => setActiveTab(id)}
+                className={`relative px-2 py-2 text-xs font-medium rounded-md transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center justify-center gap-1 ${
+                  isActive
+                    ? 'text-[#161618]'
+                    : 'text-[#5D5B55] hover:text-[#161618]'
+                }`}
+              >
+                {isActive && (
+                  <motion.span
+                    layoutId="drawer-active-tab"
+                    aria-hidden="true"
+                    transition={toMotionSpring(ATELIER_SPRINGS.microTactile, prefersReducedMotion)}
+                    className="absolute inset-0 rounded-md bg-white shadow-xs"
+                  />
+                )}
+                <span className="relative z-10">{label}</span>
+                {id === 'outfit' && (
+                  <span
+                    key={`count-${wornList.length}`}
+                    className="relative z-10 atelier-count-bump font-mono-num text-[11px] opacity-80"
+                  >
+                    ({wornList.length})
+                  </span>
+                )}
+              </motion.button>
+            );
+          })}
         </div>
       </div>
 
@@ -551,27 +600,58 @@ export function StylingDrawer({
                 const garment = normalizeGarment(raw);
                 const worn = isGarmentWorn(outfit, garment.id);
                 const unavailable = garment.status !== 'available';
+                const justWorn = Boolean(recentFx?.addedIds.has(garment.id));
+                const justRemoved = Boolean(recentFx?.removedIds.has(garment.id));
+                const clickHint = predictGarmentClickAction(outfit, garment);
                 return (
                   <button
                     key={garment.id}
                     type="button"
                     onClick={() => onToggleGarment(garment)}
                     aria-pressed={worn}
-                    className={`group text-left rounded-lg overflow-hidden border transition-all hover:-translate-y-0.5 hover:shadow-xs active:scale-[0.98] cursor-pointer bg-white ${
+                    data-garment-id={garment.id}
+                    data-click-mode={clickHint.mode}
+                    className={`group text-left rounded-lg overflow-hidden border transition-[transform,border-color,box-shadow] duration-300 ease-[var(--ease-spring-tactile)] hover:-translate-y-0.5 hover:shadow-sm active:scale-[0.965] cursor-pointer bg-white ${
+                      justWorn ? 'atelier-slot-settle' : ''
+                    } ${justRemoved ? 'atelier-card-remove-pulse' : ''} ${
                       worn
                         ? 'border-[#18181B] ring-1 ring-[#18181B]'
                         : 'border-[#E6E3DB] hover:border-[#ABA79D]'
                     }`}
                   >
-                    <div className="relative aspect-[3/4] w-full">
+                    <div className="relative aspect-[3/4] w-full overflow-hidden">
                       <GarmentVisual
                         garment={garment}
-                        className={`w-full h-full ${unavailable ? 'opacity-65' : ''}`}
+                        className={`w-full h-full transition-transform duration-500 ease-[var(--ease-spring-silk)] group-hover:scale-[1.035] ${
+                          unavailable ? 'opacity-65' : ''
+                        }`}
                       />
+                      {/* Momentary champagne silk sweep when newly worn or swapped in */}
+                      {justWorn && (
+                        <span
+                          key={`sheen-${recentFx?.eventId}`}
+                          aria-hidden="true"
+                          className="atelier-card-sheen-sweep pointer-events-none absolute inset-y-0 -left-1/3 w-2/3 bg-gradient-to-r from-transparent via-[#F6E9CE]/65 to-transparent"
+                        />
+                      )}
                       {worn && (
-                        <span className="absolute top-2 left-2 px-2 py-0.5 text-[11px] font-medium bg-[#18181B] text-[#F4F4F2] rounded">
-                          已上身
-                        </span>
+                        <motion.span
+                          key={`worn-${garment.id}`}
+                          initial={
+                            prefersReducedMotion
+                              ? { opacity: 1 }
+                              : { opacity: 0, scale: 0.78, y: -4 }
+                          }
+                          animate={{ opacity: 1, scale: 1, y: 0 }}
+                          transition={toMotionSpring(
+                            ATELIER_SPRINGS.microTactile,
+                            prefersReducedMotion,
+                          )}
+                          className="absolute top-2 left-2 inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium bg-[#18181B] text-[#F4F4F2] rounded"
+                        >
+                          <Check className="w-2.5 h-2.5 text-[#DEC18B]" />
+                          <span>已上身</span>
+                        </motion.span>
                       )}
                       {!worn && unavailable && (
                         <span className="absolute top-2 left-2 px-1.5 py-0.5 text-[10px] font-medium bg-[#4A4640] text-[#FAF9F6] rounded">
@@ -583,12 +663,22 @@ export function StylingDrawer({
                           华裳
                         </span>
                       )}
+                      {/* Quiet bottom scrim hover affordance: wear / swap-slot / take-off */}
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-x-0 bottom-0 px-2.5 pt-5 pb-2 bg-gradient-to-t from-[#161618]/78 via-[#161618]/36 to-transparent opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 group-focus-visible:opacity-100 group-focus-visible:translate-y-0 transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] flex items-center gap-1 text-[11px] font-medium text-[#FAF9F6]"
+                      >
+                        {clickHint.mode === 'swap' && (
+                          <ArrowLeftRight className="w-3 h-3 text-[#DEC18B] shrink-0" />
+                        )}
+                        <span className="truncate">{clickHint.label}</span>
+                      </div>
                       {garment.swatchDataUrl && (
                         <img
                           src={garment.swatchDataUrl}
                           alt=""
                           referrerPolicy="no-referrer"
-                          className="absolute bottom-2 right-2 w-6 h-6 rounded-full object-cover border border-white shadow-xs"
+                          className="absolute bottom-2 right-2 w-6 h-6 rounded-full object-cover border border-white shadow-xs transition-transform duration-200 group-hover:scale-110"
                         />
                       )}
                     </div>
@@ -1226,10 +1316,13 @@ export function StylingDrawer({
                   const matchedFit = outfitFitSummary.items.find(
                     (entry) => entry.garment.id === item.id,
                   )?.deduction;
+                  const justWorn = Boolean(recentFx?.addedIds.has(item.id));
                   return (
                     <div
                       key={item.id}
-                      className="flex items-center justify-between gap-3 px-3 py-2.5"
+                      className={`atelier-layer-enter flex items-center justify-between gap-3 px-3 py-2.5 transition-colors duration-200 ${
+                        justWorn ? 'bg-[#FAF6EC]' : 'hover:bg-[#FAF9F6]'
+                      }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <span
@@ -1270,9 +1363,10 @@ export function StylingDrawer({
                         type="button"
                         onClick={() => onToggleGarment(item)}
                         aria-label={`脱下 ${item.name}`}
-                        className="p-1.5 text-[#7A7770] hover:text-[#161618] rounded cursor-pointer shrink-0"
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] text-[#7A7770] hover:text-[#7A352E] hover:bg-[#F7ECEA] active:scale-95 rounded transition-all cursor-pointer shrink-0"
                       >
-                        <X className="w-3.5 h-3.5" />
+                        <span>脱下</span>
+                        <X className="w-3 h-3" />
                       </button>
                     </div>
                   );

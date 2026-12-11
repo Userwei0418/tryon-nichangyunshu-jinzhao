@@ -5,6 +5,15 @@
     --font-display: "Cormorant Garamond", "Noto Serif SC", Georgia, serif;
     --font-sans: "Plus Jakarta Sans", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    /* Physically sampled damped spring curves (subtle ~2-3% organic settle, zero cartoonish bounce) */
+    --ease-spring-silk: linear(
+      0, 0.009, 0.036 2.1%, 0.141 4.4%, 0.723 12.9%, 0.938 16.7%, 1.017,
+      1.041 21.8%, 1.032 27.6%, 1.006 38.4%, 0.999 50.2%, 1
+    );
+    --ease-spring-tactile: linear(
+      0, 0.012, 0.048 2.2%, 0.192 4.8%, 0.794 12.4%, 0.985 16.4%, 1.031 19.6%,
+      1.018 25.4%, 1.002 35.8%, 0.999 48.2%, 1
+    );
   }
 
   html,
@@ -139,29 +148,205 @@ textarea:focus-visible {
 }
 
 .atelier-view-enter {
-  animation: atelier-view-enter 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: atelier-view-enter 320ms var(--ease-spring-silk) both;
 }
 
 @keyframes atelier-toast-enter {
   from {
     opacity: 0;
-    transform: translateY(-6px);
+    transform: translateY(-8px) scale(0.97);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translateY(0) scale(1);
   }
 }
 
 .atelier-toast-enter {
-  animation: atelier-toast-enter 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: atelier-toast-enter 340ms var(--ease-spring-tactile) both;
+}
+
+@keyframes atelier-whisper-enter {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -8px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+.atelier-whisper-enter {
+  animation: atelier-whisper-enter 340ms var(--ease-spring-tactile) both;
+}
+
+@keyframes atelier-whisper-drain {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.atelier-whisper-bar {
+  animation: atelier-whisper-drain 1520ms linear both;
+}
+
+@keyframes atelier-callout-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.atelier-callout-enter {
+  animation: atelier-callout-enter 360ms var(--ease-spring-tactile) both;
+}
+
+@keyframes atelier-popover-enter {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -8px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+.atelier-popover-enter {
+  animation: atelier-popover-enter 340ms var(--ease-spring-tactile) both;
+}
+
+@keyframes atelier-slot-settle {
+  0% {
+    transform: scale(0.968);
+  }
+  42% {
+    transform: scale(1.024);
+  }
+  72% {
+    transform: scale(0.996);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.atelier-slot-settle {
+  animation: atelier-slot-settle 460ms var(--ease-spring-silk) both;
+}
+
+@keyframes atelier-card-sheen-sweep {
+  0% {
+    opacity: 0;
+    transform: translateX(-115%) skewX(-16deg);
+  }
+  28% {
+    opacity: 0.74;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(185%) skewX(-16deg);
+  }
+}
+
+.atelier-card-sheen-sweep {
+  animation: atelier-card-sheen-sweep 580ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes atelier-card-remove-pulse {
+  0% {
+    transform: translateY(0) scale(1);
+  }
+  36% {
+    transform: translateY(-4px) scale(0.978);
+    opacity: 0.8;
+  }
+  72% {
+    transform: translateY(1px) scale(1.006);
+    opacity: 0.96;
+  }
+  100% {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+  }
+}
+
+.atelier-card-remove-pulse {
+  animation: atelier-card-remove-pulse 420ms var(--ease-spring-tactile) both;
+}
+
+@keyframes atelier-tag-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.78) translateY(-3px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.atelier-tag-pop {
+  animation: atelier-tag-pop 320ms var(--ease-spring-tactile) both;
+}
+
+@keyframes atelier-layer-enter {
+  from {
+    opacity: 0;
+    transform: translateX(-8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+.atelier-layer-enter {
+  animation: atelier-layer-enter 360ms var(--ease-spring-silk) both;
+}
+
+@keyframes atelier-count-bump {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.18);
+  }
+  70% {
+    transform: scale(0.96);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.atelier-count-bump {
+  animation: atelier-count-bump 380ms var(--ease-spring-tactile) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .atelier-view-enter,
   .atelier-toast-enter,
   .atelier-scan-beam,
-  .atelier-progress-sheen {
+  .atelier-progress-sheen,
+  .atelier-whisper-enter,
+  .atelier-whisper-bar,
+  .atelier-callout-enter,
+  .atelier-popover-enter,
+  .atelier-slot-settle,
+  .atelier-card-sheen-sweep,
+  .atelier-card-remove-pulse,
+  .atelier-tag-pop,
+  .atelier-layer-enter,
+  .atelier-count-bump {
     animation: none !important;
   }
 }

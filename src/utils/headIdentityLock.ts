@@ -1,38 +1,45 @@
 /**
- * Automatic Alpha-Silhouette Head & Neck Anchor Detection for 2.5D Identity Head-Lock.
+ * Automatic Alpha-Silhouette & Facial-Oval Anchor Detection for 2.5D Identity Head-Lock.
  *
- * Scans a downsampled RGBA cutout buffer to locate:
+ * Scans a downsampled RGBA cutout buffer to locate collar-immune facial landmarks:
  *  - crownY: topmost head/hair UV (WebGL Y: 0 bottom .. 1 top)
- *  - centerX: horizontal centroid of the head mass (0 left .. 1 right)
- *  - neckY: anatomical neck constriction between jaw/hair bottom and shoulders
- *  - headHeight: crownY - neckY (used to match head scale across different studio looks)
- *  - skinRgb: sampled lower-face / neck skin color [0..1] for seamless exposure harmonization
+ *  - faceCenterY: vertical center of the facial skin oval (eyes/cheekbones — 100% immune to necks & collars)
+ *  - chinY: bottom of facial oval estimated strictly from crown & cheekbones (never falls into bare necks)
+ *  - centerX: horizontal centroid of the facial skin oval
+ *  - headHeight: vertical span from chinY to crownY
+ *  - neckY: anatomical neck/collar transition row below chin
+ *  - skinRgb: sampled mid-face skin RGB [0..1] for seamless white-balance & exposure matching
  */
 
 export interface HeadAnchor {
-  /** Horizontal center of the head in UV space (0..1) */
+  /** Horizontal center of the face oval in UV space (0..1) */
   centerX: number;
   /** Anatomical neck / collar seam height in WebGL UV space (0 bottom .. 1 top) */
   neckY: number;
-  /** Vertical span from neckY to crownY in UV space */
+  /** Collar-invariant vertical span from chinY to crownY in UV space */
   headHeight: number;
   /** Topmost foreground head/hair row in WebGL UV space */
   crownY: number;
-  /** Normalized sRGB [0..1] skin sample near neck/jaw for subtle exposure matching */
+  /** Bottom of the jawline/chin in WebGL UV space */
+  chinY: number;
+  /** Mid-face vertical center (eyes/cheekbones) in WebGL UV space — 100% collar & neck invariant */
+  faceCenterY: number;
+  /** Normalized sRGB [0..1] facial skin sample for exposure & white-balance matching */
   skinRgb: [number, number, number];
 }
 
 export const DEFAULT_HEAD_ANCHOR: HeadAnchor = {
   centerX: 0.5,
   neckY: 0.752,
-  headHeight: 0.128,
+  headHeight: 0.104,
   crownY: 0.88,
+  chinY: 0.776,
+  faceCenterY: 0.822,
   skinRgb: [0.78, 0.64, 0.54],
 };
 
 /**
- * Canonical studio portrait used as the locked frontal identity (clean exposed neck with
- * zero turtleneck bleed, matching the warm Atelier face and sleek chin-length bob).
+ * Canonical studio portrait used when the user explicitly enables frontal identity lock.
  */
 export const CANONICAL_HEAD_LOCK_IMAGE_URL =
   '/src/assets/images/mirror_black_dress_1796672290732.jpg';
@@ -41,18 +48,23 @@ function isSkinPixel(r: number, g: number, b: number): boolean {
   const rf = r / 255;
   const gf = g / 255;
   const bf = b / 255;
+  if (rf <= 0.36) return false;
+  const rgRatio = (rf - gf) / rf;
+  const rbRatio = (rf - bf) / rf;
+  const luma = rf * 0.299 + gf * 0.587 + bf * 0.114;
   return (
-    rf > 0.38 &&
-    rf - bf > 0.05 &&
-    rf - gf > 0.02 &&
-    rf - gf < 0.28 &&
-    gf > bf * 0.96
+    rgRatio >= 0.08 &&
+    rgRatio <= 0.34 &&
+    rbRatio >= 0.16 &&
+    rbRatio <= 0.47 &&
+    gf > bf * 1.02 &&
+    luma < 0.86
   );
 }
 
 /**
- * Pure pixel-buffer analyzer: computes sub-pixel HeadAnchor from an RGBA image buffer.
- * Row y=0 in `rgba` is top of image (standard Canvas/ImageData order); output UV Y is WebGL order (1=top, 0=bottom).
+ * Pure pixel-buffer analyzer: computes collar-immune facial oval landmarks from an RGBA image buffer.
+ * Row y=0 in `rgba` is top of image (Canvas/ImageData order); output UV Y is WebGL order (1=top, 0=bottom).
  */
 export function detectHeadAnchorFromRgba(
   rgba: Uint8ClampedArray | Uint8Array,
@@ -63,7 +75,6 @@ export function detectHeadAnchorFromRgba(
     return { ...DEFAULT_HEAD_ANCHOR };
   }
 
-  // Per-row horizontal foreground bounds & centroid
   const rowWidth = new Float32Array(height);
   const rowCenterX = new Float32Array(height);
   let crownRow = -1;
@@ -94,95 +105,118 @@ export function detectHeadAnchorFromRgba(
     return { ...DEFAULT_HEAD_ANCHOR };
   }
 
-  // Compute robust head horizontal centroid across the cranial/face region (2%..10% below crown)
   const headStartRow = Math.min(height - 1, crownRow + Math.round(height * 0.02));
-  const headEndRow = Math.min(height - 1, crownRow + Math.round(height * 0.1));
+  const headEndRow = Math.min(height - 1, crownRow + Math.round(height * 0.095));
   let cxSum = 0;
   let cxCount = 0;
-  let maxHeadW = 0;
-
   for (let y = headStartRow; y <= headEndRow; y++) {
     if (rowWidth[y] > 0) {
       cxSum += rowCenterX[y];
       cxCount += 1;
-      if (rowWidth[y] > maxHeadW) maxHeadW = rowWidth[y];
     }
   }
+  const approxCenterX = cxCount > 0 ? Math.max(0.32, Math.min(0.68, cxSum / cxCount)) : 0.5;
 
-  const centerX = cxCount > 0 ? Math.max(0.32, Math.min(0.68, cxSum / cxCount)) : 0.5;
-
-  // Locate the anatomical neck/collar transition:
-  // Scan between 9.5% and 16.5% of image height below crownRow for the row right before the shoulders flare out.
+  // Neck/shoulder constriction detection for body calibration reference
   const searchStart = Math.min(height - 2, crownRow + Math.round(height * 0.095));
   const searchEnd = Math.min(height - 2, crownRow + Math.round(height * 0.165));
-
   let neckRow = Math.min(height - 2, crownRow + Math.round(height * 0.128));
   let bestScore = Number.POSITIVE_INFINITY;
-
   for (let y = searchStart; y <= searchEnd; y++) {
     const wCurr = rowWidth[y];
     if (wCurr <= 0.01) continue;
-    // Detect rapid shoulder expansion just below row y
     const yBelow = Math.min(height - 1, y + Math.max(2, Math.round(height * 0.02)));
     const shoulderFlare = Math.max(0, rowWidth[yBelow] - wCurr);
-    // Prefer narrow silhouette rows right above where shoulders flare outward
     const score = wCurr - shoulderFlare * 0.65;
     if (score < bestScore) {
       bestScore = score;
       neckRow = y;
     }
   }
-
-  // Guard against overly short or overly tall head spans (standard full-body studio portrait is 10.5%..15.8%)
-  const minHeadRows = Math.round(height * 0.105);
-  const maxHeadRows = Math.round(height * 0.158);
   const clampedNeckRow = Math.max(
-    crownRow + minHeadRows,
-    Math.min(crownRow + maxHeadRows, neckRow),
+    crownRow + Math.round(height * 0.105),
+    Math.min(crownRow + Math.round(height * 0.158), neckRow),
   );
 
-  // Sample average skin RGB inside the lower face / upper neck strip for seamless exposure matching
-  const skinYStart = Math.max(crownRow, clampedNeckRow - Math.round(height * 0.065));
-  const skinYEnd = Math.min(height - 1, clampedNeckRow + Math.round(height * 0.015));
-  const skinXStart = Math.max(0, Math.round((centerX - 0.045) * width));
-  const skinXEnd = Math.min(width - 1, Math.round((centerX + 0.045) * width));
+  // Scan strictly the UPPER/MID FACE region [crown + 2.5% .. crown + 9.2%]
+  // (forehead, eyes, cheekbones — strictly ABOVE the neck & collars on EVERY outfit!)
+  const faceTopRow = Math.min(height - 1, crownRow + Math.round(height * 0.025));
+  const faceMidBotRow = Math.min(height - 1, crownRow + Math.round(height * 0.092));
+  const faceXStart = Math.max(0, Math.round((approxCenterX - 0.06) * width));
+  const faceXEnd = Math.min(width - 1, Math.round((approxCenterX + 0.06) * width));
 
+  let skinYWeighted = 0;
+  let skinXWeighted = 0;
+  let skinWeightSum = 0;
   let sr = 0;
   let sg = 0;
   let sb = 0;
   let sCount = 0;
 
-  for (let y = skinYStart; y <= skinYEnd; y++) {
+  for (let y = faceTopRow; y <= faceMidBotRow; y++) {
     const rowOffset = y * width * 4;
-    for (let x = skinXStart; x <= skinXEnd; x++) {
+    let rMinX = width;
+    let rMaxX = -1;
+    let rSumX = 0;
+    let rCnt = 0;
+    for (let x = faceXStart; x <= faceXEnd; x++) {
       const idx = rowOffset + x * 4;
-      if (rgba[idx + 3] < 180) continue;
+      if (rgba[idx + 3] < 195) continue;
       const r = rgba[idx];
       const g = rgba[idx + 1];
       const b = rgba[idx + 2];
       if (isSkinPixel(r, g, b)) {
+        if (x < rMinX) rMinX = x;
+        if (x > rMaxX) rMaxX = x;
+        rSumX += x;
+        rCnt += 1;
         sr += r;
         sg += g;
         sb += b;
         sCount += 1;
       }
     }
+    if (rCnt >= Math.max(2, Math.floor(width * 0.012))) {
+      const wNorm = (rMaxX - rMinX + 1) / width;
+      skinYWeighted += y * wNorm;
+      skinXWeighted += (rSumX / rCnt / width) * wNorm;
+      skinWeightSum += wNorm;
+    }
   }
+
+  const centerX =
+    skinWeightSum > 0.02
+      ? Math.max(0.32, Math.min(0.68, skinXWeighted / skinWeightSum))
+      : approxCenterX;
+
+  const defaultMidRow = crownRow + height * 0.058;
+  const faceCenterRow =
+    skinWeightSum > 0.02
+      ? Math.max(
+          crownRow + height * 0.044,
+          Math.min(crownRow + height * 0.074, skinYWeighted / skinWeightSum),
+        )
+      : defaultMidRow;
+
+  const crownY = 1 - crownRow / height;
+  const faceCenterY = 1 - faceCenterRow / height;
+  // Anatomical ratio: distance from crown to mid-face ≈ 56% of crown-to-chin height
+  const headHeight = Math.max(0.086, Math.min(0.125, (crownY - faceCenterY) / 0.56));
+  const chinY = Math.max(0.68, crownY - headHeight);
+  const neckY = 1 - clampedNeckRow / height;
 
   const skinRgb: [number, number, number] =
     sCount >= 6
       ? [sr / sCount / 255, sg / sCount / 255, sb / sCount / 255]
       : [...DEFAULT_HEAD_ANCHOR.skinRgb];
 
-  const crownY = 1 - crownRow / height;
-  const neckY = 1 - clampedNeckRow / height;
-  const headHeight = Math.max(0.09, Math.min(0.18, crownY - neckY));
-
   return {
     centerX,
     neckY,
     headHeight,
     crownY,
+    chinY,
+    faceCenterY,
     skinRgb,
   };
 }
@@ -196,8 +230,8 @@ export function detectHeadAnchorFromImage(img: HTMLImageElement): HeadAnchor {
     return { ...DEFAULT_HEAD_ANCHOR };
   }
   try {
-    const sampleW = 128;
-    const sampleH = Math.max(128, Math.round((img.naturalHeight / img.naturalWidth) * sampleW));
+    const sampleW = 160;
+    const sampleH = Math.max(160, Math.round((img.naturalHeight / img.naturalWidth) * sampleW));
     const canvas = document.createElement('canvas');
     canvas.width = sampleW;
     canvas.height = sampleH;

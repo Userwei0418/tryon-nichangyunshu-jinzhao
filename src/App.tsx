@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { CalendarDays, Check, Shirt, Sparkles, Sun, X } from 'lucide-react';
 import type {
   AccountDemoMode,
@@ -67,6 +68,11 @@ import {
   type LiveWeatherCity,
   type LiveWeatherSnapshot,
 } from './utils/weatherCare';
+import {
+  buildDressingTransition,
+  type DressingTransitionEvent,
+} from './utils/dressingTransition';
+import { ATELIER_SPRINGS, toMotionSpring } from './utils/springPhysics';
 
 const STORAGE_KEYS = {
   accountMode: 'yixu_account_mode_v2',
@@ -221,9 +227,27 @@ export default function App() {
   const wearLogs = accountMode === 'demo' ? demoWearLogs : freshWearLogs;
   const setWearLogs = accountMode === 'demo' ? setDemoWearLogs : setFreshWearLogs;
 
+  const prefersReducedMotion = Boolean(useReducedMotion());
   const [stageEngine, setStageEngine] = useState<'2.5d' | '3d'>('2.5d');
+  const [dressingEvent, setDressingEvent] = useState<DressingTransitionEvent | null>(null);
+  const prevOutfitRef = useRef<OutfitSelection>(outfit);
+  const dressingEventSeqRef = useRef(0);
   const stageRef = useRef<SpatialMirrorHandle | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const prev = prevOutfitRef.current;
+    prevOutfitRef.current = outfit;
+    const ev = buildDressingTransition(
+      prev,
+      outfit,
+      wardrobe,
+      ++dressingEventSeqRef.current,
+    );
+    if (ev) {
+      setDressingEvent(ev);
+    }
+  }, [outfit, wardrobe]);
 
   const showNotice = (msg: string) => {
     setNotice(msg);
@@ -985,77 +1009,136 @@ export default function App() {
             aria-label="衣序智能试衣间舞台"
             className="lg:col-span-8 h-[60vh] lg:h-full min-h-0 relative bg-[#E5E3DD] overflow-hidden"
           >
-            {/* Clean Top-Center Engine Switcher (no backdrop-blur over WebGL) */}
+            {/* Clean Top-Center Engine Switcher with Spring Glide Pill (no backdrop-blur over WebGL) */}
             <div
               role="group"
               aria-label="试衣渲染引擎切换"
               className="absolute top-3.5 left-1/2 -translate-x-1/2 z-30 inline-flex items-center p-0.5 rounded-lg border border-[#1C1B19]/14 bg-[#FAF8F4]/95 shadow-xs"
             >
-              <button
-                type="button"
-                aria-pressed={stageEngine === '2.5d'}
-                onClick={() => setStageEngine('2.5d')}
-                className={`px-3 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
-                  stageEngine === '2.5d'
-                    ? 'bg-[#1C1B19] text-[#F9F7F3]'
-                    : 'text-[#524F49] hover:text-[#1C1B19]'
-                }`}
-              >
-                2.5D 实拍
-              </button>
-              <button
-                type="button"
-                aria-pressed={stageEngine === '3d'}
-                onClick={() => setStageEngine('3d')}
-                className={`px-3 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
-                  stageEngine === '3d'
-                    ? 'bg-[#1C1B19] text-[#F9F7F3]'
-                    : 'text-[#524F49] hover:text-[#1C1B19]'
-                }`}
-              >
-                3D 真人台
-              </button>
+              {([
+                { id: '2.5d', label: '2.5D 实拍' },
+                { id: '3d', label: '3D 真人台' },
+              ] as const).map((item) => {
+                const active = stageEngine === item.id;
+                return (
+                  <motion.button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={active}
+                    whileTap={prefersReducedMotion ? undefined : { scale: 0.96 }}
+                    transition={toMotionSpring(ATELIER_SPRINGS.microTactile, prefersReducedMotion)}
+                    onClick={() => setStageEngine(item.id)}
+                    className={`relative px-3 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                      active ? 'text-[#F9F7F3]' : 'text-[#524F49] hover:text-[#1C1B19]'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="atelier-engine-pill"
+                        aria-hidden="true"
+                        transition={toMotionSpring(ATELIER_SPRINGS.stageSwitch, prefersReducedMotion)}
+                        className="absolute inset-0 rounded-md bg-[#1C1B19] shadow-xs"
+                      />
+                    )}
+                    <span className="relative z-10">{item.label}</span>
+                  </motion.button>
+                );
+              })}
             </div>
 
-            {stageEngine === '3d' ? (
-              <Atelier3DStage
-                ref={stageRef}
-                profile={profile}
-                wardrobe={wardrobe}
-                outfit={outfit}
-                wornList={worn.list}
-                lightingMood={lightingMood}
-                onLightingChange={setLightingMood}
-                studioScene={studioScene}
-                onStudioSceneChange={setStudioScene}
-                onCaptureLook={handleCaptureLook}
-              />
-            ) : (
-              <SpatialMirrorStage
-                ref={stageRef}
-                profile={profile}
-                wardrobe={wardrobe}
-                outfit={outfit}
-                wornList={worn.list}
-                focusCategory={focusCategory}
-                lightingMood={lightingMood}
-                onLightingChange={setLightingMood}
-                studioScene={studioScene}
-                onStudioSceneChange={setStudioScene}
-                filmLook={filmLook}
-                onFilmLookChange={setFilmLook}
-                onToggleGarment={handleToggleGarment}
-                onRestoreDefaultOutfit={() => {
-                  setFocusCategory(null);
-                  setOutfit(DEFAULT_OUTFIT);
-                }}
-                onOpenL2Compare={() => setL2ModalOpen(true)}
-                studioPlateOverride={studioPlateOverride}
-                onClearStudioPlate={() => setStudioPlateOverride(null)}
-                onCaptureLook={handleCaptureLook}
-                onSwitchTo3D={() => setStageEngine('3d')}
-              />
-            )}
+            <AnimatePresence initial={false}>
+              {stageEngine === '3d' ? (
+                <motion.div
+                  key="stage-3d"
+                  initial={
+                    prefersReducedMotion
+                      ? { opacity: 1 }
+                      : { opacity: 0, scale: 0.985, x: 18 }
+                  }
+                  animate={{ opacity: 1, scale: 1, x: 0 }}
+                  exit={
+                    prefersReducedMotion
+                      ? { opacity: 0, transition: { duration: 0.01 } }
+                      : {
+                          opacity: 0,
+                          scale: 0.99,
+                          x: 14,
+                          transition: { duration: 0.2, ease: [0.22, 1, 0.36, 1] },
+                        }
+                  }
+                  transition={{
+                    ...toMotionSpring(ATELIER_SPRINGS.stageSwitch, prefersReducedMotion),
+                    opacity: { duration: prefersReducedMotion ? 0.01 : 0.24, ease: [0.22, 1, 0.36, 1] },
+                  }}
+                  className="absolute inset-0 will-change-transform"
+                >
+                  <Atelier3DStage
+                    ref={stageRef}
+                    profile={profile}
+                    wardrobe={wardrobe}
+                    outfit={outfit}
+                    wornList={worn.list}
+                    lightingMood={lightingMood}
+                    onLightingChange={setLightingMood}
+                    studioScene={studioScene}
+                    onStudioSceneChange={setStudioScene}
+                    dressingEvent={dressingEvent}
+                    onCaptureLook={handleCaptureLook}
+                  />
+                </motion.div>
+              ) : (
+                <motion.div
+                  key="stage-25d"
+                  initial={
+                    prefersReducedMotion
+                      ? { opacity: 1 }
+                      : { opacity: 0, scale: 0.985, x: -18 }
+                  }
+                  animate={{ opacity: 1, scale: 1, x: 0 }}
+                  exit={
+                    prefersReducedMotion
+                      ? { opacity: 0, transition: { duration: 0.01 } }
+                      : {
+                          opacity: 0,
+                          scale: 0.99,
+                          x: -14,
+                          transition: { duration: 0.2, ease: [0.22, 1, 0.36, 1] },
+                        }
+                  }
+                  transition={{
+                    ...toMotionSpring(ATELIER_SPRINGS.stageSwitch, prefersReducedMotion),
+                    opacity: { duration: prefersReducedMotion ? 0.01 : 0.24, ease: [0.22, 1, 0.36, 1] },
+                  }}
+                  className="absolute inset-0 will-change-transform"
+                >
+                  <SpatialMirrorStage
+                    ref={stageRef}
+                    profile={profile}
+                    wardrobe={wardrobe}
+                    outfit={outfit}
+                    wornList={worn.list}
+                    focusCategory={focusCategory}
+                    lightingMood={lightingMood}
+                    onLightingChange={setLightingMood}
+                    studioScene={studioScene}
+                    onStudioSceneChange={setStudioScene}
+                    filmLook={filmLook}
+                    onFilmLookChange={setFilmLook}
+                    onToggleGarment={handleToggleGarment}
+                    onRestoreDefaultOutfit={() => {
+                      setFocusCategory(null);
+                      setOutfit(DEFAULT_OUTFIT);
+                    }}
+                    onOpenL2Compare={() => setL2ModalOpen(true)}
+                    studioPlateOverride={studioPlateOverride}
+                    onClearStudioPlate={() => setStudioPlateOverride(null)}
+                    dressingEvent={dressingEvent}
+                    onCaptureLook={handleCaptureLook}
+                    onSwitchTo3D={() => setStageEngine('3d')}
+                  />
+                </motion.div>
+              )}
+            </AnimatePresence>
           </section>
 
           {/* Docked Right Styling Drawer */}
@@ -1066,6 +1149,7 @@ export default function App() {
               wornList={worn.list}
               profile={profile}
               lightingMood={lightingMood}
+              dressingEvent={dressingEvent}
               onToggleGarment={handleToggleGarment}
               onApplyOutfit={(nextOutfit) => {
                 setFocusCategory(null);
